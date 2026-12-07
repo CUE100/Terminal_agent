@@ -793,16 +793,17 @@ def _slash_items() -> List[Tuple[str, str]]:
         ("/memory", f"Local preferences ({mem_count} saved)"),
         ("/feedback", "View rejected commands logged for v2"),
         ("/version", "Show at-agent version"),
+        ("/quit", "Exit back to terminal"),
     ]
 
 
 def read_inline_line(initial_text: str = "") -> Optional[str]:
-    """Read an inline `@` request with a live as-you-type `/` dropdown menu."""
-    prompt = f"{bold_cyan('@')} "
-    ghost = dim("ask anything, / for commands, Enter to exit")
+    """Read input inside the dedicated CLI with a live `/` dropdown (no `@` needed)."""
+    prompt = f"{bold_cyan('›')} "
+    ghost = dim("ask anything, / for commands, Esc or /quit to exit")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
-            return input("@ ").strip()
+            return input("› ").strip()
         except (EOFError, KeyboardInterrupt):
             return None
 
@@ -863,9 +864,9 @@ def read_inline_line(initial_text: str = "") -> Optional[str]:
                 _clear_menu()
                 text = "".join(buf).strip()
                 if not text:
-                    sys.stdout.write("\r\033[2K")
+                    sys.stdout.write("\r\n")
                     sys.stdout.flush()
-                    return None
+                    return ""
                 if matches and text.startswith("/") and " " not in text:
                     chosen = matches[sel][0]
                     sys.stdout.write(f"\r\033[2K{prompt}{chosen}\r\n")
@@ -910,45 +911,51 @@ def read_inline_line(initial_text: str = "") -> Optional[str]:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
-def run_interactive(initial_text: str = "") -> int:
-    """Quiet inline `@` session: stays open until Enter on empty / Esc so you don't re-type `@`."""
-    next_prefill = initial_text
+def _execute_cli_line(line: str) -> bool:
+    """Run one line inside the dedicated CLI. Returns False if user asked to quit."""
+    if not line:
+        return True
+    if line.lower() in ("/quit", "/exit", "quit", "exit"):
+        return False
+    parts = line.split()
+    builtin_rc = dispatch_builtin(parts)
+    if builtin_rc is not None:
+        return True
+    if parts[0].startswith("/"):
+        print(yellow(f"  Unknown command: {parts[0]}  (type / to see all commands)\n"))
+        return True
+    err = ensure_backend_ready()
+    if err:
+        print(red(f"  ✕ {err}\n"), file=sys.stderr)
+        return True
+    run_agent(line, cwd=os.getcwd())
+    return True
+
+
+def run_interactive(initial_args: Optional[List[str]] = None) -> int:
+    """Dedicated `@` CLI harness: runs optional initial request, then stays open without `@`."""
+    next_prefill = ""
+    if initial_args:
+        if initial_args == ["/"]:
+            next_prefill = "/"
+        else:
+            if not _execute_cli_line(" ".join(initial_args).strip()):
+                return 0
+
     while True:
         line = read_inline_line(next_prefill)
         next_prefill = ""
-        if not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
+        if line is None:
             return 0
-        parts = line.split()
-        builtin_rc = dispatch_builtin(parts)
-        if builtin_rc is not None:
-            continue
-        if parts[0].startswith("/"):
-            print(yellow(f"  Unknown command: {parts[0]}  (type / to see all commands)\n"))
-            continue
-        err = ensure_backend_ready()
-        if err:
-            print(red(f"  ✕ {err}\n"), file=sys.stderr)
-            continue
-        run_agent(line, cwd=os.getcwd())
+        if not _execute_cli_line(line):
+            return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if not args:
-        return run_interactive()
-    if args == ["/"]:
-        return run_interactive(initial_text="/")
-    builtin_rc = dispatch_builtin(args)
-    if builtin_rc is not None:
-        return builtin_rc
-
-    err = ensure_backend_ready()
-    if err:
-        print(red(f"  ✕ {err}"), file=sys.stderr)
-        return 1
-
-    instruction = " ".join(args).strip()
-    return run_agent(instruction, cwd=os.getcwd())
+    if args in (["-v"], ["--version"], ["--doctor"]):
+        return dispatch_builtin(args) or 0
+    return run_interactive(args if args else None)
 
 
 if __name__ == "__main__":
