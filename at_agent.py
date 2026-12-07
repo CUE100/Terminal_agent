@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.parse
@@ -74,8 +75,15 @@ def bold(text: str) -> str:
 
 
 def cmd_pill(text: str) -> str:
-    """High-contrast dark command bar readable on any light, dark, or tinted terminal background."""
-    return _c("1;97;40", f" {text} ") if USE_COLOR else text
+    """Sleek charcoal command bar readable on any light, dark, or tinted terminal background."""
+    return _c("1;97;48;5;236", f"  {text}  ") if USE_COLOR else text
+
+
+def wrap_lines(text: str, left_pad: int = 4) -> str:
+    """Wrap text cleanly on word boundaries to fit the current terminal width."""
+    cols = shutil.get_terminal_size((80, 24)).columns
+    width = max(36, cols - left_pad - 2)
+    return textwrap.fill(text, width=width, initial_indent="", subsequent_indent=" " * left_pad)
 
 
 def cyan(text: str) -> str:
@@ -362,19 +370,16 @@ def chat_completion(messages: List[Dict[str, str]]) -> str:
         return res["choices"][0]["message"]["content"]
 
     host, port = _parse_host_port()
-    payload = {
+    no_think = os.environ.get("AT_NO_THINK", "").strip().lower() in ("1", "true", "yes")
+    payload: Dict[str, Any] = {
         "model": model_name(),
         "messages": messages,
         "stream": False,
-        "think": False,
-        "options": {"temperature": 0.0, "num_predict": 512},
+        "options": {"temperature": 0.0, "num_predict": 512 if no_think else 1024},
     }
-    try:
-        res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
-    except RuntimeError:
-        payload.pop("think", None)
-        payload["options"]["num_predict"] = 1024
-        res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
+    if no_think:
+        payload["think"] = False
+    res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
     msg = res.get("message", {})
     content = (msg.get("content") or "").strip()
     if not content and msg.get("thinking"):
@@ -474,7 +479,7 @@ def prompt_edit_command(initial_cmd: str) -> Optional[str]:
 
 def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     if risk == "READ":
-        print(f"  {cmd_pill(f'$ {cmd}')}")
+        print(f"\n  {cmd_pill(f'$ {cmd}')}\n")
         res = run_shell(cmd, cwd=cwd, capture=False)
         return res.returncode
 
@@ -487,21 +492,24 @@ def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
 
     print()
     print(render_box(title, cmd, border_fn=border_fn))
+    print()
     try:
         answer = input(f"  Run this command? {bold('[y/N/e(dit)]')}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print(bold("\n  ○ Cancelled."))
+        print(bold("\n  ○ Cancelled.\n"))
         return 130
 
     if answer in ("e", "edit"):
         edited = prompt_edit_command(cmd)
         if not edited:
-            print(bold("  ○ Cancelled."))
+            print(bold("  ○ Cancelled.\n"))
             return 0
+        print()
         res = run_shell(edited, cwd=cwd, capture=False)
         return res.returncode
 
     if answer in ("y", "yes"):
+        print()
         res = run_shell(cmd, cwd=cwd, capture=False)
         return res.returncode
 
@@ -513,6 +521,7 @@ def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     if note:
         save_feedback(instruction, cmd, cwd, note)
         print(f"  {green('✓')} Saved locally to {FEEDBACK_FILE}")
+    print()
     return 0
 
 
@@ -572,14 +581,15 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
             continue
 
         if kind == "ask":
-            print(f"\n  {bold_cyan('?')} {bold(payload)}")
+            wrapped = wrap_lines(payload, left_pad=4)
+            print(f"\n  {bold_cyan('?')} {bold(wrapped)}\n")
             try:
-                reply = input(f"  {cyan('▸')} Reply (Enter to cancel): ").strip()
+                reply = input(f"  {bold_cyan('▸')} Reply (Enter to cancel): ").strip()
             except (EOFError, KeyboardInterrupt):
-                print(dim("\n  ○ Cancelled."))
+                print(bold("\n  ○ Cancelled.\n"))
                 return 130
             if not reply:
-                print(dim("  ○ Cancelled."))
+                print(bold("  ○ Cancelled.\n"))
                 return 0
             messages.append({"role": "assistant", "content": raw_output})
             messages.append({"role": "user", "content": reply})
