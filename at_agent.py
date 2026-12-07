@@ -820,8 +820,8 @@ def read_interactive_line() -> Optional[str]:
         nonlocal menu_lines
         if menu_lines > 0:
             for _ in range(menu_lines):
-                sys.stdout.write("\n\033[2K")
-            sys.stdout.write(f"\033[{menu_lines}A")
+                sys.stdout.write("\r\n\033[2K")
+            sys.stdout.write(f"\033[{menu_lines}A\r")
             menu_lines = 0
 
     def _render() -> List[Tuple[str, str]]:
@@ -838,7 +838,7 @@ def read_interactive_line() -> Optional[str]:
                 for idx, (cmd_s, desc) in enumerate(matches):
                     pointer = bold_cyan("▸") if idx == sel else " "
                     label = bold_cyan(f"{cmd_s:<14}") if idx == sel else f"{cmd_s:<14}"
-                    sys.stdout.write(f"\n\033[2K    {pointer} {label} {dim(desc)}")
+                    sys.stdout.write(f"\r\n\033[2K    {pointer} {label} {dim(desc)}")
                 menu_lines = len(matches)
                 sys.stdout.write(f"\033[{menu_lines}A")
                 col = 6 + len(text)
