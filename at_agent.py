@@ -784,16 +784,130 @@ def dispatch_builtin(args: List[str]) -> Optional[int]:
     return None
 
 
-def run_interactive() -> int:
-    """Interactive `@` shell: type `/` to pop up commands, or type any request directly."""
-    print(f"\n  {bold_cyan('@')} {bold('at-agent')} {dim(f'v{VERSION}')}  ·  type {bold_cyan('/')} for commands, Enter to exit\n")
-    while True:
+def _slash_items() -> List[Tuple[str, str]]:
+    think_state = "on" if is_thinking_enabled() else "off"
+    mem_count = len(load_memory())
+    return [
+        ("/help", "Examples & safety rules"),
+        ("/diagnostics", "Check Ollama, server & model status"),
+        ("/thinking", f"Toggle thinking mode ({think_state})"),
+        ("/memory", f"Local preferences ({mem_count} saved)"),
+        ("/feedback", "View rejected commands logged for v2"),
+        ("/version", "Show at-agent version"),
+        ("/quit", "Exit interactive mode"),
+    ]
+
+
+def read_interactive_line() -> Optional[str]:
+    """Read a line in `@` interactive mode with a live as-you-type `/` dropdown menu."""
+    prompt = f"  {bold_cyan('@')} {cyan('▸')} "
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
-            line = input(f"  {bold_cyan('@')} {cyan('▸')} ").strip()
+            return input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-        if not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
+            return None
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    buf: List[str] = []
+    sel = 0
+    menu_lines = 0
+
+    def _clear_menu() -> None:
+        nonlocal menu_lines
+        if menu_lines > 0:
+            for _ in range(menu_lines):
+                sys.stdout.write("\n\033[2K")
+            sys.stdout.write(f"\033[{menu_lines}A")
+            menu_lines = 0
+
+    def _render() -> List[Tuple[str, str]]:
+        nonlocal menu_lines, sel
+        text = "".join(buf)
+        _clear_menu()
+        sys.stdout.write(f"\r\033[2K{prompt}{text}")
+        matches: List[Tuple[str, str]] = []
+        if text.startswith("/") and " " not in text:
+            low = text.lower()
+            matches = [(c, d) for c, d in _slash_items() if c.startswith(low)]
+            if matches:
+                sel = max(0, min(sel, len(matches) - 1))
+                for idx, (cmd_s, desc) in enumerate(matches):
+                    pointer = bold_cyan("▸") if idx == sel else " "
+                    label = bold_cyan(f"{cmd_s:<14}") if idx == sel else f"{cmd_s:<14}"
+                    sys.stdout.write(f"\n\033[2K    {pointer} {label} {dim(desc)}")
+                menu_lines = len(matches)
+                sys.stdout.write(f"\033[{menu_lines}A")
+                col = 6 + len(text)
+                sys.stdout.write(f"\r\033[{col}C")
+        sys.stdout.flush()
+        return matches
+
+    try:
+        tty.setraw(fd)
+        matches = _render()
+        while True:
+            ch = sys.stdin.read(1)
+            if ch in ("\x03", "\x04"):  # Ctrl+C / Ctrl+D
+                _clear_menu()
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                return None
+            if ch in ("\r", "\n"):
+                _clear_menu()
+                text = "".join(buf).strip()
+                if matches and text.startswith("/") and " " not in text:
+                    chosen = matches[sel][0]
+                    sys.stdout.write(f"\r\033[2K{prompt}{chosen}\r\n")
+                    sys.stdout.flush()
+                    return chosen
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                return text
+            if ch == "\t":  # Tab completes highlighted slash command
+                if matches:
+                    buf = list(matches[sel][0] + " ")
+                    sel = 0
+                    matches = _render()
+                continue
+            if ch in ("\x7f", "\b"):  # Backspace
+                if buf:
+                    buf.pop()
+                    sel = 0
+                    matches = _render()
+                continue
+            if ch == "\x1b":  # Escape or arrow keys
+                nxt = sys.stdin.read(1)
+                if nxt == "[":
+                    code = sys.stdin.read(1)
+                    if code == "A" and matches:
+                        sel = (sel - 1) % len(matches)
+                        matches = _render()
+                    elif code == "B" and matches:
+                        sel = (sel + 1) % len(matches)
+                        matches = _render()
+                else:
+                    buf.clear()
+                    sel = 0
+                    matches = _render()
+                continue
+            if ch >= " ":
+                buf.append(ch)
+                sel = 0
+                matches = _render()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+def run_interactive() -> int:
+    """Interactive `@` shell: type `/` for a live selectable dropdown, or ask anything."""
+    print(f"\n  {bold_cyan('@')} {bold('at-agent')} {dim(f'v{VERSION}')}  ·  type {bold_cyan('/')} for live commands, Enter to exit\n")
+    while True:
+        line = read_interactive_line()
+        if line is None or not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
             return 0
         if line == "/":
             print_command_palette()
