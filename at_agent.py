@@ -21,12 +21,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DEFAULT_MODEL = "hf.co/Sulphate00/terminal-agent-qwen35-4b-gguf:Q4_K_M"
 DEFAULT_OLLAMA_HOST = "localhost"
 DEFAULT_OLLAMA_PORT = 11434
 MAX_INSPECTS = 2
 STATE_DIR = Path.home() / ".at-agent"
+CONFIG_FILE = STATE_DIR / "config.json"
+MEMORY_FILE = STATE_DIR / "memory.json"
 FEEDBACK_FILE = STATE_DIR / "feedback.jsonl"
 TIP_MARKER = STATE_DIR / ".seen_tip"
 
@@ -74,9 +76,39 @@ def bold(text: str) -> str:
     return _c("1", text)
 
 
+def style_command(cmd: str) -> str:
+    """Clean syntax-highlighted command text (no boxy background) readable on any theme."""
+    if not USE_COLOR:
+        return cmd
+    tokens = re.split(r"(\s+)", cmd)
+    out: List[str] = []
+    expect_cmd = True
+    for tok in tokens:
+        if not tok or tok.isspace():
+            out.append(tok)
+            continue
+        if tok in ("|", "&&", "||", ";"):
+            out.append(bold_yellow(tok))
+            expect_cmd = True
+            continue
+        if expect_cmd:
+            if tok in ("rm", "rmdir", "unlink", "shred"):
+                out.append(bold_red(tok))
+            elif tok in ("mv", "cp", "chmod", "chown", "mkdir", "touch"):
+                out.append(bold_yellow(tok))
+            else:
+                out.append(bold_cyan(tok))
+            expect_cmd = False
+        elif tok.startswith("-"):
+            out.append(cyan(tok))
+        else:
+            out.append(bold(tok))
+    return "".join(out)
+
+
 def cmd_pill(text: str) -> str:
-    """Sleek charcoal command bar readable on any light, dark, or tinted terminal background."""
-    return _c("1;97;48;5;236", f"  {text}  ") if USE_COLOR else text
+    """Render a command with clean syntax highlighting."""
+    return style_command(text)
 
 
 def wrap_lines(text: str, left_pad: int = 4) -> str:
@@ -370,14 +402,20 @@ def chat_completion(messages: List[Dict[str, str]]) -> str:
         return res["choices"][0]["message"]["content"]
 
     host, port = _parse_host_port()
-    no_think = os.environ.get("AT_NO_THINK", "").strip().lower() in ("1", "true", "yes")
+    env_no_think = os.environ.get("AT_NO_THINK", "").strip().lower()
+    if env_no_think in ("1", "true", "yes"):
+        thinking_on = False
+    elif env_no_think in ("0", "false", "no"):
+        thinking_on = True
+    else:
+        thinking_on = is_thinking_enabled()
     payload: Dict[str, Any] = {
         "model": model_name(),
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.0, "num_predict": 512 if no_think else 1024},
+        "options": {"temperature": 0.0, "num_predict": 1024 if thinking_on else 512},
     }
-    if no_think:
+    if not thinking_on:
         payload["think"] = False
     res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
     msg = res.get("message", {})
@@ -416,32 +454,82 @@ def save_feedback(instruction: str, proposed_cmd: str, cwd: str, note: str) -> N
         pass
 
 
+def load_config() -> Dict[str, Any]:
+    try:
+        if CONFIG_FILE.exists():
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"thinking": True}
+
+
+def save_config(cfg: Dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def is_thinking_enabled() -> bool:
+    return bool(load_config().get("thinking", True))
+
+
+def load_memory() -> List[str]:
+    try:
+        if MEMORY_FILE.exists():
+            data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [str(x) for x in data if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def save_memory(items: List[str]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    MEMORY_FILE.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def print_command_palette() -> None:
+    think_state = green("on") if is_thinking_enabled() else yellow("off")
+    mem_count = len(load_memory())
+    print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(type /command or @command)')}")
+    print(f"  {cyan('│')}  {bold_cyan('/help')}          Examples & safety rules")
+    print(f"  {cyan('│')}  {bold_cyan('/diagnostics')}   Check Ollama, server & model status")
+    print(f"  {cyan('│')}  {bold_cyan('/thinking')}      Toggle Qwen 3.5 thinking mode ({think_state})")
+    print(f"  {cyan('│')}  {bold_cyan('/memory')}        View or add local preferences ({mem_count} saved)")
+    print(f"  {cyan('│')}  {bold_cyan('/feedback')}      View rejected commands logged for v2")
+    print(f"  {cyan('│')}  {bold_cyan('/version')}       Show at-agent version")
+    print(f"  {cyan('│')}  {bold_cyan('/quit')}          Exit interactive mode\n")
+
+
 def print_help() -> None:
     print(f"\n  {bold_cyan('@')} {bold('at-agent')} {dim(f'v{VERSION}')} — Local, safety-first macOS terminal assistant\n")
     print(f"  {bold('Examples')}")
     print(f"    {cyan('@')} list all mp4 files")
-    print(f"    {cyan('@')} list my largest files in Downloads")
     print(f"    {cyan('@')} move my resume pdf from Downloads to Desktop")
-    print(f"    {cyan('@')} delete all .tmp files in Downloads\n")
+    print(f"    {cyan('@')} delete all .tmp files in Downloads")
+    print(f"    {cyan('@')}                    Open interactive mode (type / for commands)\n")
     print(f"  {bold('Safety')}")
     print(f"    {green('✓')} Read-only commands (ls, find, du, wc, grep...) run automatically.")
-    print(f"    {yellow('!')} Moves, edits, and deletes ALWAYS ask for [y/N] confirmation first.")
+    print(f"    {yellow('!')} Moves, edits, and deletes ALWAYS ask [y/N/e(dit)] first.")
     print(f"    {cyan('?')} Broad or vague requests ask a quick clarifying question.\n")
-    print(f"  {bold('Commands')}")
-    print("    @ help        Show this help")
-    print("    @ --doctor    Check Ollama/backend and model status")
-    print("    @ --version   Show version\n")
-    print(f"  {bold('Environment')}")
-    print(f"    AT_OLLAMA_MODEL  Default: {dim(DEFAULT_MODEL)}")
-    print("    AT_API_URL       Optional OpenAI-compatible URL (llama-server / LM Studio)\n")
+    print(f"  {bold('Slash & @ Commands')}")
+    print(f"    {bold_cyan('@help')}          Show this guide")
+    print(f"    {bold_cyan('@diagnostics')}   Check Ollama, server & model status")
+    print(f"    {bold_cyan('@thinking')}      Toggle thinking mode (on/off)")
+    print(f"    {bold_cyan('@memory')}        Manage local notes (@memory add <note> | clear)")
+    print(f"    {bold_cyan('@feedback')}      View saved feedback log")
+    print(f"    {bold_cyan('@/')}             Pop up the quick command menu\n")
 
 
 def run_doctor() -> int:
+    think_state = "on" if is_thinking_enabled() else "off"
+    mem_count = len(load_memory())
     print(f"\n  {bold_cyan('@')} {bold(f'at-agent v{VERSION} diagnostics')}")
     custom_url = os.environ.get("AT_API_URL")
     if custom_url:
-        print(f"    {green('✓')} Backend: custom OpenAI-compatible ({custom_url})")
-        print(f"    {green('✓')} Model:   {model_name()}\n")
+        print(f"    {green('✓')} Backend:  custom OpenAI-compatible ({custom_url})")
+        print(f"    {green('✓')} Model:    {model_name()}")
+        print(f"    {green('✓')} Thinking: {think_state}  ·  Memory: {mem_count} item(s)\n")
         return 0
     ollama_bin = shutil.which("ollama")
     up = ollama_is_up()
@@ -450,8 +538,69 @@ def run_doctor() -> int:
     host, port = _parse_host_port()
     print(f"    {green('✓') if ollama_bin else red('✕')} Ollama binary: {ollama_bin or 'not found'}")
     print(f"    {green('✓') if up else red('✕')} Ollama server: {'running' if up else 'not running'} ({host}:{port})")
-    print(f"    {green('✓') if has else red('✕')} Model ready:   {'yes' if has else 'no'} ({target})\n")
+    print(f"    {green('✓') if has else red('✕')} Model ready:   {'yes' if has else 'no'} ({target})")
+    print(f"    {green('✓')} Thinking:      {think_state}  ·  Memory: {mem_count} item(s)\n")
     return 0 if (up and has) else 1
+
+
+def handle_thinking_cmd(rest: List[str]) -> int:
+    cfg = load_config()
+    current = bool(cfg.get("thinking", True))
+    if not rest:
+        new_val = not current
+    elif rest[0].lower() in ("on", "true", "1", "enable"):
+        new_val = True
+    elif rest[0].lower() in ("off", "false", "0", "disable"):
+        new_val = False
+    else:
+        print(f"\n  Thinking mode is currently {bold('on' if current else 'off')}. Use `@thinking on` or `@thinking off`.\n")
+        return 0
+    cfg["thinking"] = new_val
+    save_config(cfg)
+    badge = green("ON") if new_val else yellow("OFF")
+    note = "higher accuracy on tricky prompts" if new_val else "faster responses"
+    print(f"\n  {green('✓')} Thinking mode is now {bold(badge)} ({note}).\n")
+    return 0
+
+
+def handle_memory_cmd(rest: List[str]) -> int:
+    items = load_memory()
+    if not rest:
+        print(f"\n  {bold_cyan('┃')} {bold('Local Memory')} ({len(items)} saved)")
+        if not items:
+            print(f"  {cyan('│')}  No notes saved yet. Add one with: {bold_cyan('@memory add <note>')}\n")
+        else:
+            for idx, item in enumerate(items, 1):
+                print(f"  {cyan('│')}  {idx}. {item}")
+            print(f"  {cyan('│')}  {dim('Use @memory add <note> or @memory clear')}\n")
+        return 0
+    action = rest[0].lower()
+    if action == "clear":
+        save_memory([])
+        print(f"\n  {green('✓')} Cleared all local memory notes.\n")
+        return 0
+    note = " ".join(rest[1:] if action == "add" else rest).strip()
+    if note:
+        items.append(note)
+        save_memory(items)
+        print(f"\n  {green('✓')} Remembered: {bold(note)}\n")
+    return 0
+
+
+def handle_feedback_cmd() -> int:
+    if not FEEDBACK_FILE.exists():
+        print(f"\n  No feedback logged yet ({FEEDBACK_FILE}).\n")
+        return 0
+    lines = [ln for ln in FEEDBACK_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    print(f"\n  {bold_cyan('┃')} {bold('Saved Feedback')} ({len(lines)} entries)")
+    for raw in lines[-10:]:
+        try:
+            entry = json.loads(raw)
+            print(f"  {cyan('│')}  @ {entry.get('instruction')} → {entry.get('note')}")
+        except Exception:
+            pass
+    print(f"  {cyan('│')}  {dim(str(FEEDBACK_FILE))}\n")
+    return 0
 
 
 def prompt_edit_command(initial_cmd: str) -> Optional[str]:
@@ -479,7 +628,7 @@ def prompt_edit_command(initial_cmd: str) -> Optional[str]:
 
 def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     if risk == "READ":
-        print(f"\n  {cmd_pill(f'$ {cmd}')}\n")
+        print(f"\n  {cyan('│')} {dim('$')} {style_command(cmd)}\n")
         res = run_shell(cmd, cwd=cwd, capture=False)
         return res.returncode
 
@@ -537,9 +686,11 @@ def maybe_show_first_run_tip() -> None:
 
 def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
     listing = get_folder_listing(cwd)
+    mem_items = load_memory()
+    mem_block = ("\nUser preferences:\n" + "\n".join(f"- {m}" for m in mem_items)) if mem_items else ""
     messages: List[Dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Current folder ({cwd}):\n{listing}\n\n@ {instruction}"},
+        {"role": "user", "content": f"Current folder ({cwd}):\n{listing}{mem_block}\n\n@ {instruction}"},
     ]
 
     inspects_used = 0
@@ -606,16 +757,68 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
         return 1
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    if not args or args[0] in ("-h", "--help", "help"):
+def dispatch_builtin(args: List[str]) -> Optional[int]:
+    """Handle @help, @diagnostics, @thinking, @memory, @feedback, @/, etc. Returns exit code or None."""
+    if not args:
+        return None
+    cmd = args[0].strip().lower()
+    rest = args[1:]
+    if cmd == "/":
+        print_command_palette()
+        return 0
+    normalized = cmd.lstrip("/-")
+    if normalized in ("h", "help"):
         print_help()
         return 0
-    if args[0] in ("-v", "--version"):
+    if normalized in ("v", "version"):
         print(f"at-agent {VERSION}")
         return 0
-    if args[0] == "--doctor":
+    if normalized in ("doctor", "diagnostics", "diag", "status"):
         return run_doctor()
+    if normalized in ("thinking", "think"):
+        return handle_thinking_cmd(rest)
+    if normalized in ("memory", "mem"):
+        return handle_memory_cmd(rest)
+    if normalized == "feedback":
+        return handle_feedback_cmd()
+    return None
+
+
+def run_interactive() -> int:
+    """Interactive `@` shell: type `/` to pop up commands, or type any request directly."""
+    print(f"\n  {bold_cyan('@')} {bold('at-agent')} {dim(f'v{VERSION}')}  ·  type {bold_cyan('/')} for commands, Enter to exit\n")
+    while True:
+        try:
+            line = input(f"  {bold_cyan('@')} {cyan('▸')} ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
+            return 0
+        if line == "/":
+            print_command_palette()
+            continue
+        parts = line.split()
+        if parts[0].startswith("/"):
+            rc = dispatch_builtin(parts)
+            if rc is not None:
+                continue
+            print(yellow(f"  Unknown command: {parts[0]}  (type / to see all commands)\n"))
+            continue
+        err = ensure_backend_ready()
+        if err:
+            print(red(f"  ✕ {err}\n"), file=sys.stderr)
+            continue
+        run_agent(line, cwd=os.getcwd())
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if not args:
+        return run_interactive()
+    builtin_rc = dispatch_builtin(args)
+    if builtin_rc is not None:
+        return builtin_rc
 
     err = ensure_backend_ready()
     if err:
