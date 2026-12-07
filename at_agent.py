@@ -30,6 +30,7 @@ STATE_DIR = Path.home() / ".at-agent"
 CONFIG_FILE = STATE_DIR / "config.json"
 MEMORY_FILE = STATE_DIR / "memory.json"
 FEEDBACK_FILE = STATE_DIR / "feedback.jsonl"
+LOGS_FILE = STATE_DIR / "logs.jsonl"
 TIP_MARKER = STATE_DIR / ".seen_tip"
 
 SKIP_DIRS = {"Library", "node_modules", "__pycache__", ".git", ".venv", "venv", "Applications"}
@@ -487,6 +488,60 @@ def save_feedback(instruction: str, proposed_cmd: str, cwd: str, note: str) -> N
         pass
 
 
+def append_log(record: Dict[str, Any]) -> None:
+    """Append a structured interaction log entry to ~/.at-agent/logs.jsonl."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with LOGS_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+PREFERENCE_PATTERNS = (
+    re.compile(r"\b(?:always|never|prefer|usually|from now on|by default)\b.{4,120}", re.I),
+    re.compile(r"\b(?:remember(?: that)?|keep in mind(?: that)?)\s+(.{4,120})", re.I),
+    re.compile(r"\bmy\s+(?:videos|photos|movies|downloads|projects|resume|screenshots|music)\s+(?:are|live|go)\s+in\b.{2,80}", re.I),
+)
+
+
+def detect_preference_candidate(texts: List[str]) -> Optional[str]:
+    """Detect a standing user preference in user inputs/replies without altering the model prompt."""
+    existing = {m.strip().lower() for m in load_memory()}
+    for raw in texts:
+        text = " ".join((raw or "").strip().split())
+        if not text or len(text) > 160:
+            continue
+        for pat in PREFERENCE_PATTERNS:
+            match = pat.search(text)
+            if match:
+                candidate = (match.group(1) if match.lastindex else text).strip(" .!?")
+                if len(candidate) >= 6 and candidate.lower() not in existing:
+                    return candidate
+    return None
+
+
+def maybe_propose_memory(user_texts: List[str]) -> None:
+    """If user stated a standing preference, ask approval before saving it to local memory."""
+    candidate = detect_preference_candidate(user_texts)
+    if not candidate:
+        return
+    print(f"\n  {bold_cyan('┃')} {bold_cyan('MEMORY')}")
+    print(f"  {bold_cyan('┃')} Save preference: {bold(candidate)}\n")
+    try:
+        ans = input(f"  Save to local memory? {bold('[y/N]')}: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    if ans in ("y", "yes"):
+        items = load_memory()
+        items.append(candidate)
+        save_memory(items)
+        print(f"  {green('✓')} Saved to memory (view anytime with /memory).\n")
+    else:
+        print(dim("  ○ Skipped.\n"))
+
+
 def load_config() -> Dict[str, Any]:
     try:
         if CONFIG_FILE.exists():
@@ -524,11 +579,12 @@ def save_memory(items: List[str]) -> None:
 def print_command_palette() -> None:
     think_state = green("on") if is_thinking_enabled() else yellow("off")
     mem_count = len(load_memory())
-    print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(use @/command or @ → /)')}")
+    print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(use @/command or / inside CLI)')}")
     print(f"  {cyan('│')}  {bold_cyan('/help')}          Examples & safety rules")
     print(f"  {cyan('│')}  {bold_cyan('/diagnostics')}   Check Ollama, server & model status")
     print(f"  {cyan('│')}  {bold_cyan('/thinking')}      Toggle Qwen 3.5 thinking mode ({think_state})")
     print(f"  {cyan('│')}  {bold_cyan('/memory')}        View or add local preferences ({mem_count} saved)")
+    print(f"  {cyan('│')}  {bold_cyan('/logs')}          View saved commands, Q&A & outputs")
     print(f"  {cyan('│')}  {bold_cyan('/feedback')}      View rejected commands logged for v2")
     print(f"  {cyan('│')}  {bold_cyan('/version')}       Show at-agent version\n")
 
@@ -619,6 +675,36 @@ def handle_memory_cmd(rest: List[str]) -> int:
     return 0
 
 
+def handle_logs_cmd(rest: List[str]) -> int:
+    if rest and rest[0].lower() == "clear":
+        if LOGS_FILE.exists():
+            LOGS_FILE.unlink()
+        print(f"\n  {green('✓')} Cleared session logs.\n")
+        return 0
+    if not LOGS_FILE.exists():
+        print(f"\n  No runs logged yet ({LOGS_FILE}).\n")
+        return 0
+    lines = [ln for ln in LOGS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    print(f"\n  {bold_cyan('┃')} {bold('Session Logs')} ({len(lines)} total, showing last {min(10, len(lines))})")
+    for raw in lines[-10:]:
+        try:
+            rec = json.loads(raw)
+        except Exception:
+            continue
+        ts = (rec.get("ts") or "")[:19].replace("T", " ")
+        action = rec.get("action", "unknown")
+        rc = rec.get("returncode")
+        badge = green("✓") if (action in ("auto_ran", "approved", "edited_and_ran") and rc == 0) else (yellow("○") if action in ("rejected", "cancelled") else red("✕"))
+        print(f"  {cyan('│')}  {badge} {dim(ts)}  {bold(rec.get('input', ''))}")
+        for qa in rec.get("qa") or []:
+            print(f"  {cyan('│')}      {cyan('?')} {qa.get('question')} → {qa.get('reply')}")
+        cmd_shown = rec.get("final_cmd") or rec.get("proposed_cmd")
+        if cmd_shown:
+            print(f"  {cyan('│')}      {dim('$')} {style_command(cmd_shown)}  {dim(f'[{action}]')}")
+    print(f"  {cyan('│')}  {dim(f'{LOGS_FILE}  (use /logs clear to reset)')}\n")
+    return 0
+
+
 def handle_feedback_cmd() -> int:
     if not FEEDBACK_FILE.exists():
         print(f"\n  No feedback logged yet ({FEEDBACK_FILE}).\n")
@@ -658,11 +744,33 @@ def prompt_edit_command(initial_cmd: str) -> Optional[str]:
     return edited or None
 
 
-def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
+def _exec_and_capture(cmd: str, cwd: str) -> subprocess.CompletedProcess:
+    """Run shell command, stream its output to terminal, and return captured stdout/stderr for logs."""
+    res = run_shell(cmd, cwd=cwd, capture=True)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+        sys.stdout.flush()
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+        sys.stderr.flush()
+    return res
+
+
+def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> Tuple[int, Dict[str, Any]]:
+    outcome: Dict[str, Any] = {
+        "proposed_cmd": cmd,
+        "final_cmd": cmd,
+        "risk": risk,
+        "action": "cancelled",
+        "returncode": None,
+        "stdout": "",
+        "stderr": "",
+    }
     if risk == "READ":
         print(f"\n  {cyan('│')} {dim('$')} {style_command(cmd)}\n")
-        res = run_shell(cmd, cwd=cwd, capture=False)
-        return res.returncode
+        res = _exec_and_capture(cmd, cwd)
+        outcome.update({"action": "auto_ran", "returncode": res.returncode, "stdout": (res.stdout or "")[:2000], "stderr": (res.stderr or "")[:500]})
+        return res.returncode, outcome
 
     if risk == "DELETE":
         title, border_fn = "DELETE", bold_red
@@ -678,32 +786,36 @@ def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
         answer = input(f"  Run this command? {bold('[y/N/e(dit)]')}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print(bold("\n  ○ Cancelled.\n"))
-        return 130
+        return 130, outcome
 
     if answer in ("e", "edit"):
         edited = prompt_edit_command(cmd)
         if not edited:
             print(bold("  ○ Cancelled.\n"))
-            return 0
+            return 0, outcome
         print()
-        res = run_shell(edited, cwd=cwd, capture=False)
-        return res.returncode
+        res = _exec_and_capture(edited, cwd)
+        outcome.update({"final_cmd": edited, "action": "edited_and_ran", "returncode": res.returncode, "stdout": (res.stdout or "")[:2000], "stderr": (res.stderr or "")[:500]})
+        return res.returncode, outcome
 
     if answer in ("y", "yes"):
         print()
-        res = run_shell(cmd, cwd=cwd, capture=False)
-        return res.returncode
+        res = _exec_and_capture(cmd, cwd)
+        outcome.update({"action": "approved", "returncode": res.returncode, "stdout": (res.stdout or "")[:2000], "stderr": (res.stderr or "")[:500]})
+        return res.returncode, outcome
 
+    outcome["action"] = "rejected"
     print(bold("  ○ Cancelled."))
     try:
         note = input("  Press Enter to exit, or note what you expected (saved locally): ").strip()
     except (EOFError, KeyboardInterrupt):
         note = ""
     if note:
+        outcome["feedback"] = note
         save_feedback(instruction, cmd, cwd, note)
         print(f"  {green('✓')} Saved locally to {FEEDBACK_FILE}")
     print()
-    return 0
+    return 0, outcome
 
 
 def maybe_show_first_run_tip() -> None:
@@ -711,7 +823,7 @@ def maybe_show_first_run_tip() -> None:
         if not TIP_MARKER.exists():
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             TIP_MARKER.touch()
-            print(bold('\n  Tip: run "@ help" for examples anytime.'))
+            print(bold('\n  Tip: type "/" for commands like /logs, /memory, and /thinking.'))
     except OSError:
         pass
 
@@ -724,6 +836,16 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": f"Current folder ({cwd}):\n{listing}{mem_block}\n\n@ {instruction}"},
     ]
+    log_record: Dict[str, Any] = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "cwd": cwd,
+        "model": model_name(),
+        "input": instruction,
+        "inspects": [],
+        "qa": [],
+        "action": "error",
+    }
+    user_texts: List[str] = [instruction]
 
     inspects_used = 0
     while True:
@@ -732,6 +854,8 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
                 raw_output = llm_fn(messages)
         except Exception as exc:
             print(red(f"  ✕ Model server error: {exc}"), file=sys.stderr)
+            log_record["error"] = str(exc)
+            append_log(log_record)
             return 1
 
         kind, payload = parse_model_output(raw_output)
@@ -739,10 +863,14 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
         if kind == "inspect":
             if inspects_used >= MAX_INSPECTS:
                 print(yellow("  ! Stopped: model reached max inspect limit without a final command."))
+                log_record["error"] = "max_inspects_exceeded"
+                append_log(log_record)
                 return 1
             safe_ok, reason = is_safe_read_only(payload)
             if not safe_ok:
                 print(red(f"  ✕ Blocked unsafe INSPECT command ({reason}): {payload}"))
+                log_record["error"] = f"unsafe_inspect: {reason}"
+                append_log(log_record)
                 return 1
             inspects_used += 1
             print(f"  {bold_cyan('○')} Inspecting ({inspects_used}/{MAX_INSPECTS}): {cmd_pill(payload)}")
@@ -752,6 +880,7 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
             if res.stderr.strip():
                 obs += "\n[stderr]\n" + res.stderr.strip()[:400]
             obs = obs[:2500] or "(no output)"
+            log_record["inspects"].append({"cmd": payload, "rc": res.returncode, "output": obs[:500]})
 
             messages.append({"role": "assistant", "content": raw_output})
             remaining = MAX_INSPECTS - inspects_used
@@ -770,10 +899,18 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
                 reply = input(f"  {bold_cyan('▸')} Reply (Enter to cancel): ").strip()
             except (EOFError, KeyboardInterrupt):
                 print(bold("\n  ○ Cancelled.\n"))
+                log_record["qa"].append({"question": payload, "reply": None})
+                log_record["action"] = "cancelled"
+                append_log(log_record)
                 return 130
             if not reply:
                 print(bold("  ○ Cancelled.\n"))
+                log_record["qa"].append({"question": payload, "reply": ""})
+                log_record["action"] = "cancelled"
+                append_log(log_record)
                 return 0
+            log_record["qa"].append({"question": payload, "reply": reply})
+            user_texts.append(reply)
             messages.append({"role": "assistant", "content": raw_output})
             messages.append({"role": "user", "content": reply})
             inspects_used = 0
@@ -781,11 +918,16 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
 
         if kind == "cmd":
             risk = classify_command(payload)
-            rc = confirm_and_execute(payload, risk, cwd, instruction)
+            rc, outcome = confirm_and_execute(payload, risk, cwd, instruction)
+            log_record.update(outcome)
+            append_log(log_record)
+            maybe_propose_memory(user_texts)
             maybe_show_first_run_tip()
             return rc
 
         print(yellow(f"  ! Unexpected model output: {payload}"))
+        log_record["error"] = f"unexpected_output: {payload[:200]}"
+        append_log(log_record)
         return 1
 
 
@@ -811,6 +953,8 @@ def dispatch_builtin(args: List[str]) -> Optional[int]:
         return handle_thinking_cmd(rest)
     if normalized in ("memory", "mem"):
         return handle_memory_cmd(rest)
+    if normalized in ("logs", "log", "history"):
+        return handle_logs_cmd(rest)
     if normalized == "feedback":
         return handle_feedback_cmd()
     return None
@@ -824,6 +968,7 @@ def _slash_items() -> List[Tuple[str, str]]:
         ("/diagnostics", "Check Ollama, server & model status"),
         ("/thinking", f"Toggle thinking mode ({think_state})"),
         ("/memory", f"Local preferences ({mem_count} saved)"),
+        ("/logs", "View saved commands, Q&A & outputs"),
         ("/feedback", "View rejected commands logged for v2"),
         ("/version", "Show at-agent version"),
         ("/quit", "Exit back to terminal"),

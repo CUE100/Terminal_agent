@@ -113,6 +113,50 @@ class TestAtAgent(unittest.TestCase):
         self.assertIn("at-agent", out)
         self.assertIn(at_agent.VERSION, out)
 
+    def test_logs_record_inspect_qa_cmd_and_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp, "logs.jsonl")
+            mem_file = Path(tmp, "memory.json")
+            Path(tmp, "Downloads").mkdir()
+            Path(tmp, "Downloads", "demo.mp4").write_text("vid", encoding="utf-8")
+            responses = iter([
+                "INSPECT: ls Downloads",
+                "ASK: Which folder should I search?",
+                "CMD: ls Downloads",
+            ])
+            with mock.patch.object(at_agent, "LOGS_FILE", log_file), \
+                 mock.patch.object(at_agent, "MEMORY_FILE", mem_file), \
+                 mock.patch.object(at_agent, "STATE_DIR", Path(tmp)), \
+                 mock.patch("builtins.input", side_effect=["Downloads"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = at_agent.run_agent("find videos", cwd=tmp, llm_fn=lambda msgs: next(responses))
+            self.assertEqual(rc, 0)
+            self.assertTrue(log_file.exists())
+            rec = __import__("json").loads(log_file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(rec["input"], "find videos")
+            self.assertEqual(len(rec["inspects"]), 1)
+            self.assertEqual(rec["qa"], [{"question": "Which folder should I search?", "reply": "Downloads"}])
+            self.assertEqual(rec["final_cmd"], "ls Downloads")
+            self.assertEqual(rec["action"], "auto_ran")
+            self.assertIn("demo.mp4", rec["stdout"])
+
+    def test_memory_suggestion_requires_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_file = Path(tmp, "memory.json")
+            with mock.patch.object(at_agent, "MEMORY_FILE", mem_file), \
+                 mock.patch.object(at_agent, "STATE_DIR", Path(tmp)):
+                # Rejected -> not saved
+                with mock.patch("builtins.input", return_value="n"):
+                    with redirect_stdout(io.StringIO()):
+                        at_agent.maybe_propose_memory(["always save videos in Movies/Clips"])
+                self.assertEqual(at_agent.load_memory(), [])
+                # Approved -> saved
+                with mock.patch("builtins.input", return_value="y"):
+                    with redirect_stdout(io.StringIO()):
+                        at_agent.maybe_propose_memory(["always save videos in Movies/Clips"])
+                self.assertEqual(at_agent.load_memory(), ["always save videos in Movies/Clips"])
+
 
 if __name__ == "__main__":
     unittest.main()
