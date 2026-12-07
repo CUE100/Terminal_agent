@@ -140,16 +140,11 @@ class Spinner:
 
 
 def render_box(title: str, body: str, border_fn=bold) -> str:
-    """Render a clean high-contrast rounded-corner terminal card."""
-    width = min(max(len(body) + 6, len(title) + 6, 46), 92)
-    top_fill = max(1, width - len(title) - 3)
-    top = border_fn(f"╭─ {title} " + "─" * top_fill + "╮")
-    bottom = border_fn("╰" + "─" * (width + 1) + "╯")
-    lines = [f"  {top}"]
+    """Render a clean left-accent card that never breaks on narrow terminals."""
+    bar = border_fn("┃")
+    lines = [f"  {bar} {border_fn(title)}"]
     for raw in body.splitlines() or [""]:
-        pad = max(0, width - len(raw) - 3)
-        lines.append(f"  {border_fn('│')} {cmd_pill(raw)}{' ' * pad}{border_fn('│')}")
-    lines.append(f"  {bottom}")
+        lines.append(f"  {bar} {cmd_pill(raw)}")
     return "\n".join(lines)
 
 
@@ -454,6 +449,29 @@ def run_doctor() -> int:
     return 0 if (up and has) else 1
 
 
+def prompt_edit_command(initial_cmd: str) -> Optional[str]:
+    """Let the user edit a proposed command inline before running it."""
+    try:
+        import readline  # stdlib on macOS/Linux
+
+        def _prefill() -> None:
+            readline.insert_text(initial_cmd)
+            readline.redisplay()
+
+        readline.set_startup_hook(_prefill)
+        try:
+            edited = input(f"  {bold_cyan('✎')} Edit command: ").strip()
+        finally:
+            readline.set_startup_hook(None)
+    except Exception:
+        print(f"  Current: {cmd_pill(initial_cmd)}")
+        try:
+            edited = input(f"  {bold_cyan('✎')} New command (Enter to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+    return edited or None
+
+
 def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     if risk == "READ":
         print(f"  {cmd_pill(f'$ {cmd}')}")
@@ -470,10 +488,18 @@ def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     print()
     print(render_box(title, cmd, border_fn=border_fn))
     try:
-        answer = input(f"  Run this command? {bold('[y/N]')}: ").strip().lower()
+        answer = input(f"  Run this command? {bold('[y/N/e(dit)]')}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print(bold("\n  ○ Cancelled."))
         return 130
+
+    if answer in ("e", "edit"):
+        edited = prompt_edit_command(cmd)
+        if not edited:
+            print(bold("  ○ Cancelled."))
+            return 0
+        res = run_shell(edited, cwd=cwd, capture=False)
+        return res.returncode
 
     if answer in ("y", "yes"):
         res = run_shell(cmd, cwd=cwd, capture=False)

@@ -84,6 +84,18 @@ class TestAtAgent(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(target.exists(), "File must NOT be deleted when user chooses N")
 
+    def test_edit_command_before_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            created = Path(tmp, "edited.txt")
+            responses = iter(["CMD: touch wrong.txt"])
+            with mock.patch("builtins.input", side_effect=["e", "touch edited.txt"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = at_agent.run_agent("create file", cwd=tmp, llm_fn=lambda msgs: next(responses))
+            self.assertEqual(rc, 0)
+            self.assertTrue(created.exists())
+            self.assertFalse(Path(tmp, "wrong.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
