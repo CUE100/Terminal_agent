@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODEL="${AT_OLLAMA_MODEL:-terminal-agent}"
+MODEL="${AT_OLLAMA_MODEL:-hf.co/Sulphate00/terminal-agent-qwen35-4b-gguf:Q4_K_M}"
 INSTALL_DIR="$HOME/.local/bin"
 BIN_PATH="$INSTALL_DIR/at-agent"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,10 +31,9 @@ fi
 # 2. Check Ollama & existing model before downloading
 if [ "$SKIP_OLLAMA" -eq 0 ]; then
   if ! command -v ollama >/dev/null 2>&1; then
-    echo "  [1/3] Ollama not found."
+    echo "  [1/3] Installing Ollama via Homebrew..."
     if command -v brew >/dev/null 2>&1; then
-      echo "        Installing Ollama via Homebrew..."
-      brew install --cask ollama
+      HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install --cask ollama --quiet
     else
       echo "        Install Ollama from ollama.com and re-run ./install.sh"
       echo "        (Or pass --no-ollama if you use llama-server / LM Studio.)"
@@ -44,13 +43,45 @@ if [ "$SKIP_OLLAMA" -eq 0 ]; then
     echo "  [1/3] ✓ Ollama already installed."
   fi
 
-  # Check if model already exists before pulling (~2.82 GB)
+  # Ensure Ollama daemon is running before checking/pulling models
+  if ! ollama list >/dev/null 2>&1; then
+    if [ -d "/Applications/Ollama.app" ]; then
+      open -gja Ollama >/dev/null 2>&1 || true
+    fi
+    for _ in $(seq 1 15); do
+      if ollama list >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+
+  # Check if model is already in Ollama, or exists locally as a .gguf file
   MODEL_BASE="${MODEL%%:*}"
   if ollama list 2>/dev/null | grep -qi "$MODEL_BASE"; then
-    echo "  [2/3] ✓ Model already downloaded ($MODEL) — skipping download."
+    echo "  [2/3] ✓ Model already in Ollama — skipping download."
   else
-    echo "  [2/3] Downloading model ($MODEL, ~2.82 GB)..."
-    ollama pull "$MODEL"
+    LOCAL_GGUF=""
+    for candidate in "$SCRIPT_DIR"/*terminal-agent*.gguf "$HOME/Downloads"/*terminal-agent*.gguf "$HOME/Desktop"/*terminal-agent*.gguf; do
+      if [ -f "$candidate" ]; then
+        LOCAL_GGUF="$candidate"
+        break
+      fi
+    done
+    if [ -z "$LOCAL_GGUF" ] && command -v mdfind >/dev/null 2>&1; then
+      LOCAL_GGUF="$(mdfind -name "terminal-agent" 2>/dev/null | grep -i '\.gguf$' | head -n 1 || true)"
+    fi
+
+    if [ -n "$LOCAL_GGUF" ] && [ -f "$LOCAL_GGUF" ]; then
+      echo "  [2/3] ✓ Found local GGUF ($(basename "$LOCAL_GGUF")) — importing into Ollama..."
+      TMP_MODELFILE="$(mktemp)"
+      printf 'FROM %s\n' "$LOCAL_GGUF" > "$TMP_MODELFILE"
+      ollama create "$MODEL" -f "$TMP_MODELFILE"
+      rm -f "$TMP_MODELFILE"
+    else
+      echo "  [2/3] Downloading model (~2.82 GB)..."
+      ollama pull "$MODEL"
+    fi
   fi
 else
   echo "  [1/3] ○ Skipped Ollama check (--no-ollama)."

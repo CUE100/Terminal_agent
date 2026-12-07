@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = "0.1.0"
-DEFAULT_MODEL = "terminal-agent"
+DEFAULT_MODEL = "hf.co/Sulphate00/terminal-agent-qwen35-4b-gguf:Q4_K_M"
 DEFAULT_OLLAMA_HOST = "localhost"
 DEFAULT_OLLAMA_PORT = 11434
 MAX_INSPECTS = 2
