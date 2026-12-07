@@ -796,10 +796,10 @@ def _slash_items() -> List[Tuple[str, str]]:
     ]
 
 
-def read_inline_line() -> Optional[str]:
-    """Read a single inline `@` request with a live as-you-type `/` dropdown (returns straight to zsh)."""
+def read_inline_line(initial_text: str = "") -> Optional[str]:
+    """Read an inline `@` request with a live as-you-type `/` dropdown menu."""
     prompt = f"{bold_cyan('@')} "
-    ghost = dim("ask anything, or / for commands")
+    ghost = dim("ask anything, / for commands, Enter to exit")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
             return input("@ ").strip()
@@ -811,7 +811,7 @@ def read_inline_line() -> Optional[str]:
 
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
-    buf: List[str] = []
+    buf: List[str] = list(initial_text)
     sel = 0
     menu_lines = 0
 
@@ -910,29 +910,34 @@ def read_inline_line() -> Optional[str]:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
-def run_interactive() -> int:
-    """Seamless one-shot inline `@` prompt (no banner, no loop—returns straight to zsh)."""
-    line = read_inline_line()
-    if not line:
-        return 0
-    parts = line.split()
-    builtin_rc = dispatch_builtin(parts)
-    if builtin_rc is not None:
-        return builtin_rc
-    if parts[0].startswith("/"):
-        print(yellow(f"  Unknown command: {parts[0]}  (type @/ to see all commands)\n"))
-        return 1
-    err = ensure_backend_ready()
-    if err:
-        print(red(f"  ✕ {err}\n"), file=sys.stderr)
-        return 1
-    return run_agent(line, cwd=os.getcwd())
+def run_interactive(initial_text: str = "") -> int:
+    """Quiet inline `@` session: stays open until Enter on empty / Esc so you don't re-type `@`."""
+    next_prefill = initial_text
+    while True:
+        line = read_inline_line(next_prefill)
+        next_prefill = ""
+        if not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
+            return 0
+        parts = line.split()
+        builtin_rc = dispatch_builtin(parts)
+        if builtin_rc is not None:
+            continue
+        if parts[0].startswith("/"):
+            print(yellow(f"  Unknown command: {parts[0]}  (type / to see all commands)\n"))
+            continue
+        err = ensure_backend_ready()
+        if err:
+            print(red(f"  ✕ {err}\n"), file=sys.stderr)
+            continue
+        run_agent(line, cwd=os.getcwd())
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args:
         return run_interactive()
+    if args == ["/"]:
+        return run_interactive(initial_text="/")
     builtin_rc = dispatch_builtin(args)
     if builtin_rc is not None:
         return builtin_rc
