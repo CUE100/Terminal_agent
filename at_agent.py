@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "0.2.0"
+VERSION = "1.0.0"
 DEFAULT_MODEL = "hf.co/Sulphate00/terminal-agent-qwen35-4b-gguf:Q4_K_M"
 DEFAULT_OLLAMA_HOST = "localhost"
 DEFAULT_OLLAMA_PORT = 11434
@@ -491,14 +491,13 @@ def save_memory(items: List[str]) -> None:
 def print_command_palette() -> None:
     think_state = green("on") if is_thinking_enabled() else yellow("off")
     mem_count = len(load_memory())
-    print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(type /command or @command)')}")
+    print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(use @/command or @ → /)')}")
     print(f"  {cyan('│')}  {bold_cyan('/help')}          Examples & safety rules")
     print(f"  {cyan('│')}  {bold_cyan('/diagnostics')}   Check Ollama, server & model status")
     print(f"  {cyan('│')}  {bold_cyan('/thinking')}      Toggle Qwen 3.5 thinking mode ({think_state})")
     print(f"  {cyan('│')}  {bold_cyan('/memory')}        View or add local preferences ({mem_count} saved)")
     print(f"  {cyan('│')}  {bold_cyan('/feedback')}      View rejected commands logged for v2")
-    print(f"  {cyan('│')}  {bold_cyan('/version')}       Show at-agent version")
-    print(f"  {cyan('│')}  {bold_cyan('/quit')}          Exit interactive mode\n")
+    print(f"  {cyan('│')}  {bold_cyan('/version')}       Show at-agent version\n")
 
 
 def print_help() -> None:
@@ -794,16 +793,16 @@ def _slash_items() -> List[Tuple[str, str]]:
         ("/memory", f"Local preferences ({mem_count} saved)"),
         ("/feedback", "View rejected commands logged for v2"),
         ("/version", "Show at-agent version"),
-        ("/quit", "Exit interactive mode"),
     ]
 
 
-def read_interactive_line() -> Optional[str]:
-    """Read a line in `@` interactive mode with a live as-you-type `/` dropdown menu."""
-    prompt = f"  {bold_cyan('@')} {cyan('▸')} "
+def read_inline_line() -> Optional[str]:
+    """Read a single inline `@` request with a live as-you-type `/` dropdown (returns straight to zsh)."""
+    prompt = f"{bold_cyan('@')} "
+    ghost = dim("ask anything, or / for commands")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
-            return input(prompt).strip()
+            return input("@ ").strip()
         except (EOFError, KeyboardInterrupt):
             return None
 
@@ -828,6 +827,10 @@ def read_interactive_line() -> Optional[str]:
         nonlocal menu_lines, sel
         text = "".join(buf)
         _clear_menu()
+        if not text:
+            sys.stdout.write(f"\r\033[2K{prompt}{ghost}\r\033[2C")
+            sys.stdout.flush()
+            return []
         sys.stdout.write(f"\r\033[2K{prompt}{text}")
         matches: List[Tuple[str, str]] = []
         if text.startswith("/") and " " not in text:
@@ -838,10 +841,10 @@ def read_interactive_line() -> Optional[str]:
                 for idx, (cmd_s, desc) in enumerate(matches):
                     pointer = bold_cyan("▸") if idx == sel else " "
                     label = bold_cyan(f"{cmd_s:<14}") if idx == sel else f"{cmd_s:<14}"
-                    sys.stdout.write(f"\r\n\033[2K    {pointer} {label} {dim(desc)}")
+                    sys.stdout.write(f"\r\n\033[2K  {pointer} {label} {dim(desc)}")
                 menu_lines = len(matches)
                 sys.stdout.write(f"\033[{menu_lines}A")
-                col = 6 + len(text)
+                col = 2 + len(text)
                 sys.stdout.write(f"\r\033[{col}C")
         sys.stdout.flush()
         return matches
@@ -853,12 +856,16 @@ def read_interactive_line() -> Optional[str]:
             ch = sys.stdin.read(1)
             if ch in ("\x03", "\x04"):  # Ctrl+C / Ctrl+D
                 _clear_menu()
-                sys.stdout.write("\r\n")
+                sys.stdout.write("\r\033[2K")
                 sys.stdout.flush()
                 return None
             if ch in ("\r", "\n"):
                 _clear_menu()
                 text = "".join(buf).strip()
+                if not text:
+                    sys.stdout.write("\r\033[2K")
+                    sys.stdout.flush()
+                    return None
                 if matches and text.startswith("/") and " " not in text:
                     chosen = matches[sel][0]
                     sys.stdout.write(f"\r\033[2K{prompt}{chosen}\r\n")
@@ -890,9 +897,10 @@ def read_interactive_line() -> Optional[str]:
                         sel = (sel + 1) % len(matches)
                         matches = _render()
                 else:
-                    buf.clear()
-                    sel = 0
-                    matches = _render()
+                    _clear_menu()
+                    sys.stdout.write("\r\033[2K")
+                    sys.stdout.flush()
+                    return None
                 continue
             if ch >= " ":
                 buf.append(ch)
@@ -903,27 +911,22 @@ def read_interactive_line() -> Optional[str]:
 
 
 def run_interactive() -> int:
-    """Interactive `@` shell: type `/` for a live selectable dropdown, or ask anything."""
-    print(f"\n  {bold_cyan('@')} {bold('at-agent')} {dim(f'v{VERSION}')}  ·  type {bold_cyan('/')} for live commands, Enter to exit\n")
-    while True:
-        line = read_interactive_line()
-        if line is None or not line or line.lower() in ("/quit", "/exit", "quit", "exit"):
-            return 0
-        if line == "/":
-            print_command_palette()
-            continue
-        parts = line.split()
-        if parts[0].startswith("/"):
-            rc = dispatch_builtin(parts)
-            if rc is not None:
-                continue
-            print(yellow(f"  Unknown command: {parts[0]}  (type / to see all commands)\n"))
-            continue
-        err = ensure_backend_ready()
-        if err:
-            print(red(f"  ✕ {err}\n"), file=sys.stderr)
-            continue
-        run_agent(line, cwd=os.getcwd())
+    """Seamless one-shot inline `@` prompt (no banner, no loop—returns straight to zsh)."""
+    line = read_inline_line()
+    if not line:
+        return 0
+    parts = line.split()
+    builtin_rc = dispatch_builtin(parts)
+    if builtin_rc is not None:
+        return builtin_rc
+    if parts[0].startswith("/"):
+        print(yellow(f"  Unknown command: {parts[0]}  (type @/ to see all commands)\n"))
+        return 1
+    err = ensure_backend_ready()
+    if err:
+        print(red(f"  ✕ {err}\n"), file=sys.stderr)
+        return 1
+    return run_agent(line, cwd=os.getcwd())
 
 
 def main(argv: Optional[List[str]] = None) -> int:
