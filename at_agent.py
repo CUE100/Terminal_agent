@@ -363,10 +363,22 @@ def chat_completion(messages: List[Dict[str, str]]) -> str:
         "model": model_name(),
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.0, "num_predict": 256},
+        "think": False,
+        "options": {"temperature": 0.0, "num_predict": 512},
     }
-    res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
-    return res["message"]["content"]
+    try:
+        res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
+    except RuntimeError:
+        payload.pop("think", None)
+        payload["options"]["num_predict"] = 1024
+        res = _local_json_request(host, port, "/api/chat", payload=payload, timeout=120)
+    msg = res.get("message", {})
+    content = (msg.get("content") or "").strip()
+    if not content and msg.get("thinking"):
+        for line in reversed(msg["thinking"].splitlines()):
+            if re.match(r"^(INSPECT|CMD|ASK):\s*.+", line.strip()):
+                return line.strip()
+    return content
 
 
 def run_shell(cmd: str, cwd: str, capture: bool = False, timeout: Optional[int] = None) -> subprocess.CompletedProcess:
