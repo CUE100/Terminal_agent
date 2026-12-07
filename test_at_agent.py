@@ -24,6 +24,7 @@ class TestAtAgent(unittest.TestCase):
 
     def test_read_only_safety(self):
         self.assertTrue(at_agent.is_safe_read_only("find Downloads -name '*.mp4'")[0])
+        self.assertTrue(at_agent.is_safe_read_only("find Downloads -name '*.mp4' 2>/dev/null")[0])
         self.assertTrue(at_agent.is_safe_read_only("git -C repo status")[0])
         self.assertFalse(at_agent.is_safe_read_only("find Downloads -name '*.mp4' -delete")[0])
         self.assertFalse(at_agent.is_safe_read_only("rm -rf Downloads/*.tmp")[0])
@@ -32,9 +33,11 @@ class TestAtAgent(unittest.TestCase):
 
     def test_classify_command(self):
         self.assertEqual(at_agent.classify_command("ls -lh Downloads"), "READ")
+        self.assertEqual(at_agent.classify_command("find Downloads -type f 2>/dev/null"), "READ")
         self.assertEqual(at_agent.classify_command("mv Downloads/a.pdf Desktop/"), "MOVE")
         self.assertEqual(at_agent.classify_command("rm Downloads/old.tmp"), "DELETE")
         self.assertEqual(at_agent.classify_command("mkdir -p Projects/demo"), "WRITE")
+        self.assertEqual(at_agent.classify_command("ls Downloads > out.txt"), "WRITE")
 
     def test_folder_listing_skips_system_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:

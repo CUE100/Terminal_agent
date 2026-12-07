@@ -44,9 +44,9 @@ SYSTEM_PROMPT = (
 )
 
 INSPECT_ALLOWED_CMDS = {
-    "ls", "find", "head", "tail", "wc", "grep", "egrep", "fgrep",
-    "cat", "stat", "file", "du", "pwd", "sort", "uniq", "cut", "awk",
-    "tr", "basename", "dirname", "readlink", "echo", "printf", "git",
+    "ls", "find", "mdfind", "tree", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "fd",
+    "cat", "stat", "file", "du", "df", "pwd", "sort", "uniq", "cut", "awk",
+    "tr", "basename", "dirname", "readlink", "echo", "printf", "which", "whoami", "uname", "date", "git",
 }
 
 INSPECT_FORBIDDEN_SUBSTRINGS = (
@@ -71,6 +71,11 @@ def dim(text: str) -> str:
 
 def bold(text: str) -> str:
     return _c("1", text)
+
+
+def cmd_pill(text: str) -> str:
+    """High-contrast dark command bar readable on any light, dark, or tinted terminal background."""
+    return _c("1;97;40", f" {text} ") if USE_COLOR else text
 
 
 def cyan(text: str) -> str:
@@ -121,7 +126,7 @@ class Spinner:
         idx = 0
         while not self._stop.is_set():
             frame = self.FRAMES[idx % len(self.FRAMES)]
-            sys.stdout.write(f"\r  {cyan(frame)} {dim(self.label)}")
+            sys.stdout.write(f"\r  {bold_cyan(frame)} {bold(self.label)}")
             sys.stdout.flush()
             idx += 1
             time.sleep(0.08)
@@ -134,16 +139,16 @@ class Spinner:
             sys.stdout.flush()
 
 
-def render_box(title: str, body: str, border_fn=dim) -> str:
-    """Render a clean rounded-corner terminal card."""
-    width = min(max(len(body) + 4, len(title) + 6, 44), 88)
+def render_box(title: str, body: str, border_fn=bold) -> str:
+    """Render a clean high-contrast rounded-corner terminal card."""
+    width = min(max(len(body) + 6, len(title) + 6, 46), 92)
     top_fill = max(1, width - len(title) - 3)
     top = border_fn(f"╭─ {title} " + "─" * top_fill + "╮")
     bottom = border_fn("╰" + "─" * (width + 1) + "╯")
     lines = [f"  {top}"]
     for raw in body.splitlines() or [""]:
-        pad = max(0, width - len(raw) - 1)
-        lines.append(f"  {border_fn('│')} {bold(raw)}{' ' * pad}{border_fn('│')}")
+        pad = max(0, width - len(raw) - 3)
+        lines.append(f"  {border_fn('│')} {cmd_pill(raw)}{' ' * pad}{border_fn('│')}")
     lines.append(f"  {bottom}")
     return "\n".join(lines)
 
@@ -218,11 +223,14 @@ def is_safe_read_only(cmd: str) -> Tuple[bool, str]:
     text = (cmd or "").strip()
     if not text:
         return False, "empty command"
-    low = f" {text.lower()} "
+    # Allow harmless stderr suppression like `2>/dev/null` or `2>&1` on read-only commands
+    sanitized = re.sub(r"\b2>\s*/dev/null\b", "", text)
+    sanitized = re.sub(r"\b2>&1\b", "", sanitized)
+    low = f" {sanitized.lower()} "
     for bad in INSPECT_FORBIDDEN_SUBSTRINGS:
         if bad in low:
             return False, f"contains write/exec token: {bad.strip()}"
-    segments = re.split(r"\s*(?:\|\||&&|\||;)\s*", text)
+    segments = re.split(r"\s*(?:\|\||&&|\||;)\s*", sanitized)
     for seg in segments:
         seg = seg.strip().lstrip("(").strip()
         if not seg:
@@ -448,7 +456,7 @@ def run_doctor() -> int:
 
 def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     if risk == "READ":
-        print(dim(f"  $ {cmd}"))
+        print(f"  {cmd_pill(f'$ {cmd}')}")
         res = run_shell(cmd, cwd=cwd, capture=False)
         return res.returncode
 
@@ -464,21 +472,21 @@ def confirm_and_execute(cmd: str, risk: str, cwd: str, instruction: str) -> int:
     try:
         answer = input(f"  Run this command? {bold('[y/N]')}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print(dim("\n  ○ Cancelled."))
+        print(bold("\n  ○ Cancelled."))
         return 130
 
     if answer in ("y", "yes"):
         res = run_shell(cmd, cwd=cwd, capture=False)
         return res.returncode
 
-    print(dim("  ○ Cancelled."))
+    print(bold("  ○ Cancelled."))
     try:
-        note = input(dim("  Press Enter to exit, or note what you expected (saved locally): ")).strip()
+        note = input("  Press Enter to exit, or note what you expected (saved locally): ").strip()
     except (EOFError, KeyboardInterrupt):
         note = ""
     if note:
         save_feedback(instruction, cmd, cwd, note)
-        print(dim(f"  ✓ Saved locally to {FEEDBACK_FILE}"))
+        print(f"  {green('✓')} Saved locally to {FEEDBACK_FILE}")
     return 0
 
 
@@ -487,7 +495,7 @@ def maybe_show_first_run_tip() -> None:
         if not TIP_MARKER.exists():
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             TIP_MARKER.touch()
-            print(dim('\n  Tip: run "@ help" for examples anytime.'))
+            print(bold('\n  Tip: run "@ help" for examples anytime.'))
     except OSError:
         pass
 
@@ -519,7 +527,7 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
                 print(red(f"  ✕ Blocked unsafe INSPECT command ({reason}): {payload}"))
                 return 1
             inspects_used += 1
-            print(dim(f"  ○ Inspecting ({inspects_used}/{MAX_INSPECTS}): {payload}"))
+            print(f"  {bold_cyan('○')} Inspecting ({inspects_used}/{MAX_INSPECTS}): {cmd_pill(payload)}")
             res = run_shell(payload, cwd=cwd, capture=True, timeout=10)
             out_lines = (res.stdout or "").splitlines()[:60]
             obs = "\n".join(out_lines)
