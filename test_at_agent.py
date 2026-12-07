@@ -96,6 +96,23 @@ class TestAtAgent(unittest.TestCase):
             self.assertTrue(created.exists())
             self.assertFalse(Path(tmp, "wrong.txt").exists())
 
+    def test_auto_starts_ollama_when_down(self):
+        with mock.patch.object(at_agent, "ollama_is_up", return_value=False), \
+             mock.patch.object(at_agent, "start_ollama_silently", return_value=True) as start_mock, \
+             mock.patch.object(at_agent, "ollama_has_model", return_value=True):
+            self.assertIsNone(at_agent.ensure_backend_ready())
+            start_mock.assert_called_once()
+
+    def test_unified_cli_harness_runs_initial_and_loops_until_quit(self):
+        with mock.patch.object(at_agent, "read_inline_line", side_effect=["/version", "/quit"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = at_agent.main(["/help"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("at-agent", out)
+        self.assertIn(at_agent.VERSION, out)
+
 
 if __name__ == "__main__":
     unittest.main()

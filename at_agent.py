@@ -368,15 +368,48 @@ def ollama_has_model(target: str) -> bool:
         return False
 
 
+def start_ollama_silently() -> bool:
+    """Try to start local Ollama in the background and wait up to ~8s for it to respond."""
+    ollama_app = Path("/Applications/Ollama.app")
+    ollama_bin = shutil.which("ollama")
+    if not ollama_app.exists() and not ollama_bin:
+        return False
+    try:
+        if ollama_app.exists() and shutil.which("open"):
+            subprocess.Popen(
+                ["open", "-gja", "Ollama"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        elif ollama_bin:
+            subprocess.Popen(
+                [ollama_bin, "serve"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+    except OSError:
+        return False
+
+    with Spinner("Starting Ollama..."):
+        for _ in range(20):
+            time.sleep(0.4)
+            if ollama_is_up():
+                return True
+    return ollama_is_up()
+
+
 def ensure_backend_ready() -> Optional[str]:
-    """Verify Ollama server (or custom AT_API_URL) and model are ready."""
+    """Verify Ollama server (auto-starting it if needed) or custom AT_API_URL and model are ready."""
     if os.environ.get("AT_API_URL"):
         return None
     if not ollama_is_up():
-        return (
-            "Local Ollama server is not running.\n"
-            "Open the Ollama app (or run `ollama serve`), or set AT_API_URL for llama-server / LM Studio."
-        )
+        if not start_ollama_silently():
+            return (
+                "Local Ollama server is not running and could not be started automatically.\n"
+                "Open the Ollama app (or run `ollama serve`), or set AT_API_URL for llama-server / LM Studio."
+            )
     target = model_name()
     if not ollama_has_model(target):
         return f"Model '{target}' is not downloaded yet.\nRun: ollama pull {target}"
