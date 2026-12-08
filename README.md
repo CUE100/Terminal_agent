@@ -1,42 +1,66 @@
-# `@` (`at-agent`) — Local, Safety-First Terminal Assistant for macOS
+# @ at-agent
 
-Type `@` followed by plain English right inside your Mac Terminal. Powered by an RL-trained **Qwen 3.5 4B (`Q4_K_M`, 2.82 GB)** model running **100% locally**—no cloud APIs, no subscriptions, and nothing ever moves, edits, or deletes without your `[y/N]` approval.
+**A local, safety-first macOS terminal assistant powered by an RL fine-tuned Qwen 3.5 4B model.**
 
-## Requirements
+Type `@` in `zsh` to run natural-language file and terminal tasks locally via Ollama—no API keys, no cloud telemetry, and no surprise `rm -rf`.
 
-- **OS:** macOS (Apple Silicon recommended; 8 GB+ RAM)
-- **Disk:** ~2.82 GB for the quantized model
-- **Dependencies:** Zero Python packages (uses macOS's built-in Python 3 + Ollama, or any OpenAI-compatible local server like `llama-server` / LM Studio)
-
-## Quick Start
+## Quick Install (macOS)
 
 ```bash
-chmod +x install.sh && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh | bash
 ```
 
-The installer checks whether Ollama and the model are already on your Mac (skipping the 2.82 GB download if already present), installs `at-agent` to `~/.local/bin`, and sets up the `@` command in your shell.
+Restart your terminal (or run `source ~/.zshrc`), then type `@` or `@ list all mp4 files`.
 
-Open a new Terminal tab and try:
+---
 
-```bash
-@ list all mp4 files
-@ list my largest files in Downloads
-@ move my resume pdf from Downloads to Desktop
-@ delete all .mp4 files
-```
+## Why `at-agent`?
 
-## How Safety Works
+* **Safety-first execution:** Read-only commands (`ls`, `find`, `cat`, `du`, etc.) run immediately. Any write, move, or delete pauses with a color-coded confirmation card (`[y/N/e(dit)]`) so you can approve, cancel, or edit the command inline.
+* **Local & private:** Runs on-device via Ollama using a quantized `Q4_K_M` GGUF ([`Sulphate00/terminal-agent-qwen35-4b-gguf`](https://huggingface.co/Sulphate00/terminal-agent-qwen35-4b-gguf)). Auto-starts Ollama if it isn't running.
+* **Interactive `/` command menu:** Type `/` inside the harness for live selectable commands:
+  * `/thinking` — toggle `<think>` reasoning mode on/off
+  * `/memory` — manage local preferences (model asks before saving new preferences)
+  * `/logs` — inspect every past command, reply, and output (`~/.at-agent/logs.jsonl`)
+  * `/diagnostics` — check Ollama, server, and model status
+  * `/feedback` — view rejected commands logged locally
+  * `/help`, `/version`, `/quit`
 
-1. **Read-only inspection (`INSPECT:`):** Up to 2 strictly read-only checks (`ls`, `find` without `-delete`/`-exec`, `du`, `wc`, `stat`, `git status`) to see exact filenames and avoid macOS traps (`Library`, `Photos Library.photoslibrary`, `.Trash`, `node_modules`).
-2. **Automatic read-only, gated writes:** Safe read-only commands run immediately. Any move, edit, or delete pauses on a highlighted confirmation card (`Run this command? [y/N]`, defaulting to `N`).
-3. **Clarifying questions (`ASK:`):** Broad or risky requests trigger a short question right in the terminal so you can narrow it down before any command is proposed.
+---
 
-## Benchmark Results (Terminal Copilot 220 Agent v4 — 72 Held-Out Tasks)
+## Benchmarks & Post-Training
+
+Post-trained with **[Trajectory](https://trajectory.ai)** ([@Trajectorylabs](https://github.com/Trajectorylabs)) using reinforcement learning on **Terminal copilot 220 Agent v4**.
+
+RL doubled the base **Qwen 3.5 4B** mean reward from **0.44 → 0.88**—putting a 4B local model right behind Claude Sonnet 5.5 (**0.89**) and ahead of base Qwen 3.6 35B (**0.73**).
+
+![Terminal copilot 220 Agent v4 RL Benchmark](assets/benchmark.png)
 
 | Model | Mean Reward |
-| --- | --- |
+| :--- | :---: |
 | Claude Opus 5.5 | 0.93 |
 | Claude Sonnet 5.5 | 0.89 |
-| **Qwen 3.5 4B @ step 31 (this model)** | **0.88** |
-| Qwen 3.6 35B (base) | 0.73 |
-| Qwen 3.5 4B (base) | 0.44 |
+| **Qwen 3.5 4B @ step 31 (RL — `at-agent`)** | **0.88** |
+| Qwen 3.5 4B @ step 49 (RL) | 0.86 |
+| Qwen 3.6 35B @ step 51 (RL) | 0.86 |
+| Qwen 3.6 35B (Base) | 0.73 |
+| Qwen 3.5 4B (Base) | 0.44 |
+
+---
+
+## Usage
+
+```bash
+# Launch with an immediate request
+@ list all mp4 files in Downloads
+@delete all .tmp files
+
+# Or open the interactive harness directly
+@
+```
+
+Press **Esc**, `Ctrl+C`, or type `/quit` to return to `zsh`.
+
+---
+
+*Model post-trained using [Trajectory](https://trajectory.ai) ([@Trajectorylabs](https://github.com/Trajectorylabs)).*
