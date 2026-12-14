@@ -12,7 +12,7 @@ Type `@` in `zsh` to run natural-language file and terminal tasks locally via Ol
 ## Quick Install (macOS)
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh](https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh) | bash
+curl -fsSL https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh | bash
 ```
 
 Restart your terminal (or run `source ~/.zshrc`), then type `@` or `@ list all mp4 files`.
