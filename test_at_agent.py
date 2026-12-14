@@ -157,6 +157,67 @@ class TestAtAgent(unittest.TestCase):
                         at_agent.maybe_propose_memory(["always save videos in Movies/Clips"])
                 self.assertEqual(at_agent.load_memory(), ["always save videos in Movies/Clips"])
 
+    def test_wrapped_multiline_renderer_clears_previous_rows(self):
+        self.assertEqual(at_agent._cursor_row_for_text(2, "hello", cols=80), 0)
+        self.assertEqual(at_agent._cursor_row_for_text(2, "a" * 78, cols=80), 0)
+        self.assertEqual(at_agent._cursor_row_for_text(2, "a" * 79, cols=80), 1)
+        self.assertEqual(at_agent._cursor_row_for_text(2, "line1\nline2", cols=80), 1)
+
+        renderer = at_agent._InlinePromptRenderer()
+        out = io.StringIO()
+        renderer.render(out, "a" * 40, cols=40)
+        self.assertEqual(renderer.prev_cursor_row, 1)
+        out.truncate(0)
+        out.seek(0)
+        renderer.render(out, "a" * 41, cols=40)
+        rendered = out.getvalue()
+        self.assertTrue(rendered.startswith("\033[1A\r\033[J"))
+
+        out.truncate(0)
+        out.seek(0)
+        renderer.render(out, "", cols=20)
+        self.assertEqual(renderer.prev_cursor_row, 0)
+
+    def test_targeted_listing_sees_files_first_on_inspect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp, "Projects", "myapp")
+            app_dir.mkdir(parents=True)
+            (app_dir / "main.py").write_text("print(1)", encoding="utf-8")
+            (app_dir / ".secret").write_text("hidden", encoding="utf-8")
+            (app_dir / "node_modules").mkdir()
+            captured_msgs = []
+
+            def fake_llm(msgs):
+                captured_msgs.append(msgs)
+                return "CMD: ls Projects/myapp"
+
+            with redirect_stdout(io.StringIO()):
+                rc = at_agent.run_agent("inspect Projects/myapp", cwd=tmp, llm_fn=fake_llm)
+            self.assertEqual(rc, 0)
+            first_user_msg = captured_msgs[0][1]["content"]
+            self.assertIn("./Projects/myapp/main.py", first_user_msg)
+            self.assertNotIn(".secret", first_user_msg)
+            self.assertNotIn("node_modules", first_user_msg)
+
+    def test_find_write_flags_and_bind_host_and_inspect_timeout(self):
+        self.assertFalse(at_agent.is_safe_read_only("find . -fprintf out.txt %p")[0])
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "0.0.0.0:11434"}):
+            self.assertEqual(at_agent._parse_host_port(), ("localhost", 11434))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            responses = iter(["INSPECT: find .", "CMD: ls ."])
+            with mock.patch.object(
+                at_agent,
+                "run_shell",
+                side_effect=[
+                    at_agent.subprocess.TimeoutExpired(cmd="find .", timeout=10),
+                    at_agent.subprocess.CompletedProcess(args=["bash"], returncode=0, stdout="", stderr=""),
+                ],
+            ):
+                with redirect_stdout(io.StringIO()):
+                    rc = at_agent.run_agent("list files", cwd=tmp, llm_fn=lambda msgs: next(responses))
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

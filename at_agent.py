@@ -10,12 +10,14 @@ import http.client
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,8 +56,8 @@ INSPECT_ALLOWED_CMDS = {
 }
 
 INSPECT_FORBIDDEN_SUBSTRINGS = (
-    ">", ">>", "`", "$(", " -delete", " -exec", " -ok", "rm ", "mv ", "cp ",
-    "mkdir ", "rmdir ", "touch ", "chmod ", "chown ", "tee ", "dd ", "ln ",
+    ">", ">>", "`", "$(", " -delete", " -exec", " -ok", " -fprint", " -fprintf", " -fls",
+    "rm ", "mv ", "cp ", "mkdir ", "rmdir ", "touch ", "chmod ", "chown ", "tee ", "dd ", "ln ",
     "sed -i", "git commit", "git add", "git reset", "git checkout", "git clean",
     "git rm", "git push", "git stash drop", "python", "perl", "ruby", "bash ", "sh ",
 )
@@ -240,6 +242,83 @@ def get_folder_listing(cwd: str, max_entries: int = 120, max_files_per_dir: int 
     return "\n".join(entries)
 
 
+def get_targeted_listing(cwd: str, instruction: str, existing: str = "", max_entries: int = 60) -> str:
+    """Expand visible file listings for any folder referenced in the user's request."""
+    tokens = re.findall(r"[\w./~-]+", instruction or "")
+    candidates: List[Path] = []
+    seen_paths = set()
+    cwd_path = Path(cwd)
+
+    top_dir_map: Dict[str, Path] = {}
+    try:
+        with os.scandir(cwd) as it:
+            for e in it:
+                if not e.name.startswith(".") and e.name not in SKIP_DIRS and e.is_dir(follow_symlinks=False):
+                    top_dir_map[e.name.lower()] = cwd_path / e.name
+    except OSError:
+        return ""
+
+    for raw_tok in tokens:
+        tok = raw_tok.strip("\"'.,:;!?()").rstrip("/")
+        if not tok or tok in (".", ".."):
+            continue
+        if tok.startswith("~/"):
+            p = Path.home() / tok[2:]
+        elif tok.startswith("/"):
+            p = Path(tok)
+        else:
+            p = cwd_path / tok
+        if p.is_dir() and p.resolve() != cwd_path.resolve():
+            rp = str(p.resolve())
+            if rp not in seen_paths:
+                seen_paths.add(rp)
+                candidates.append(p)
+            continue
+        low = tok.lower()
+        if low in top_dir_map:
+            p = top_dir_map[low]
+            rp = str(p.resolve())
+            if rp not in seen_paths:
+                seen_paths.add(rp)
+                candidates.append(p)
+
+    inspect_intent = bool(re.search(r"\b(inspect|check|audit|review|explore|what'?s in|whats in|organize|clean)\b", instruction or "", re.I))
+    if not candidates and inspect_intent:
+        candidates.append(cwd_path)
+
+    if not candidates:
+        return ""
+
+    existing_lines = set(existing.splitlines()) if existing else set()
+    blocks: List[str] = []
+    for target in candidates[:3]:
+        try:
+            rel_prefix = "." if target.resolve() == cwd_path.resolve() else f"./{target.relative_to(cwd_path)}"
+        except ValueError:
+            rel_prefix = str(target)
+        extra: List[str] = []
+        try:
+            with os.scandir(target) as it:
+                items = sorted(
+                    (e for e in it if not e.name.startswith(".") and e.name not in SKIP_DIRS),
+                    key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()),
+                )
+        except OSError:
+            continue
+        for e in items:
+            entry_str = f"{rel_prefix}/{e.name}"
+            if e.is_dir(follow_symlinks=False):
+                entry_str += "/"
+            if entry_str not in existing_lines:
+                extra.append(entry_str)
+            if len(extra) >= max_entries:
+                break
+        if extra:
+            blocks.append(f"Files in {rel_prefix}/:\n" + "\n".join(extra))
+
+    return "\n".join(blocks)
+
+
 def parse_model_output(output: str) -> Tuple[str, str]:
     """Parse single-line `INSPECT:`, `CMD:`, or `ASK:` output (stripping optional <think> blocks)."""
     cleaned = re.sub(r"<think>.*?</think>", "", output or "", flags=re.S)
@@ -312,9 +391,13 @@ def _parse_host_port() -> Tuple[str, int]:
         return DEFAULT_OLLAMA_HOST, DEFAULT_OLLAMA_PORT
     if ":" in raw and "://" not in raw:
         host, _, port_s = raw.partition(":")
-        return host or DEFAULT_OLLAMA_HOST, int(port_s) if port_s.isdigit() else DEFAULT_OLLAMA_PORT
+        host = DEFAULT_OLLAMA_HOST if host == "0.0.0.0" else (host or DEFAULT_OLLAMA_HOST)
+        return host, int(port_s) if port_s.isdigit() else DEFAULT_OLLAMA_PORT
     parsed = urllib.parse.urlparse(raw)
-    return parsed.hostname or DEFAULT_OLLAMA_HOST, parsed.port or DEFAULT_OLLAMA_PORT
+    host = parsed.hostname or DEFAULT_OLLAMA_HOST
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    return host, parsed.port or DEFAULT_OLLAMA_PORT
 
 
 def _local_json_request(
@@ -830,11 +913,13 @@ def maybe_show_first_run_tip() -> None:
 
 def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
     listing = get_folder_listing(cwd)
+    extra_listing = get_targeted_listing(cwd, instruction, existing=listing)
+    full_listing = f"{listing}\n\n{extra_listing}" if extra_listing else listing
     mem_items = load_memory()
     mem_block = ("\nUser preferences:\n" + "\n".join(f"- {m}" for m in mem_items)) if mem_items else ""
     messages: List[Dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Current folder ({cwd}):\n{listing}{mem_block}\n\n@ {instruction}"},
+        {"role": "user", "content": f"Current folder ({cwd}):\n{full_listing}{mem_block}\n\n@ {instruction}"},
     ]
     log_record: Dict[str, Any] = {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -874,13 +959,18 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
                 return 1
             inspects_used += 1
             print(f"  {bold_cyan('○')} Inspecting ({inspects_used}/{MAX_INSPECTS}): {cmd_pill(payload)}")
-            res = run_shell(payload, cwd=cwd, capture=True, timeout=10)
-            out_lines = (res.stdout or "").splitlines()[:60]
-            obs = "\n".join(out_lines)
-            if res.stderr.strip():
-                obs += "\n[stderr]\n" + res.stderr.strip()[:400]
-            obs = obs[:2500] or "(no output)"
-            log_record["inspects"].append({"cmd": payload, "rc": res.returncode, "output": obs[:500]})
+            try:
+                res = run_shell(payload, cwd=cwd, capture=True, timeout=10)
+                out_lines = (res.stdout or "").splitlines()[:80]
+                obs = "\n".join(out_lines)
+                if res.stderr.strip():
+                    obs += "\n[stderr]\n" + res.stderr.strip()[:400]
+                obs = obs[:3500] or "(no output)"
+                rc_val = res.returncode
+            except subprocess.TimeoutExpired:
+                obs = "(inspect command timed out after 10s — narrow the folder or depth)"
+                rc_val = 124
+            log_record["inspects"].append({"cmd": payload, "rc": rc_val, "output": obs[:500]})
 
             messages.append({"role": "assistant", "content": raw_output})
             remaining = MAX_INSPECTS - inspects_used
@@ -889,7 +979,7 @@ def run_agent(instruction: str, cwd: str, llm_fn=chat_completion) -> int:
                 if remaining == 0
                 else f"You have {remaining} INSPECT left, or reply with 'CMD: ...' / 'ASK: ...'."
             )
-            messages.append({"role": "user", "content": f"INSPECT output (rc={res.returncode}):\n{obs}\n\n{hint}"})
+            messages.append({"role": "user", "content": f"INSPECT output (rc={rc_val}):\n{obs}\n\n{hint}"})
             continue
 
         if kind == "ask":
@@ -975,10 +1065,87 @@ def _slash_items() -> List[Tuple[str, str]]:
     ]
 
 
+def _char_display_width(ch: str) -> int:
+    if ch in ("\n", "\r"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _text_display_width(text: str) -> int:
+    return sum(_char_display_width(c) for c in text)
+
+
+def _cursor_row_for_text(prompt_width: int, text: str, cols: int) -> int:
+    """Return 0-indexed wrapped terminal row where the cursor sits after printing prompt + text."""
+    cols = max(10, cols)
+    lines = text.split("\n")
+    total_rows = 0
+    for idx, line in enumerate(lines):
+        w = (prompt_width if idx == 0 else 0) + _text_display_width(line)
+        total_rows += 1 if w == 0 else ((w - 1) // cols) + 1
+    return max(0, total_rows - 1)
+
+
+class _InlinePromptRenderer:
+    """Multi-row-aware prompt + `/` dropdown renderer so wrapped lines never duplicate."""
+
+    def __init__(self) -> None:
+        self.prev_cursor_row = 0
+        self.menu_lines = 0
+        self.sel = 0
+        self.prompt = f"{bold_cyan('›')} "
+        self.prompt_width = 2
+        self.ghost_raw = "ask anything, / for commands, Esc or /quit to exit"
+
+    def clear(self, out: Any) -> None:
+        if self.prev_cursor_row > 0:
+            out.write(f"\033[{self.prev_cursor_row}A\r\033[J")
+        elif self.menu_lines > 0:
+            out.write("\r\033[J")
+        else:
+            out.write("\r\033[2K")
+        self.prev_cursor_row = 0
+        self.menu_lines = 0
+
+    def render(self, out: Any, text: str, cols: Optional[int] = None) -> List[Tuple[str, str]]:
+        if cols is None:
+            cols = shutil.get_terminal_size((80, 24)).columns
+        cols = max(10, cols)
+        self.clear(out)
+        if not text:
+            max_ghost = max(0, cols - self.prompt_width - 1)
+            ghost_str = self.ghost_raw[:max_ghost]
+            out.write(f"{self.prompt}{dim(ghost_str)}\r\033[{self.prompt_width}C")
+            out.flush()
+            self.prev_cursor_row = 0
+            return []
+
+        display_text = text.replace("\n", "\r\n")
+        out.write(f"{self.prompt}{display_text}")
+        cursor_row = _cursor_row_for_text(self.prompt_width, text, cols)
+
+        matches: List[Tuple[str, str]] = []
+        if text.startswith("/") and " " not in text and "\n" not in text:
+            low = text.lower()
+            matches = [(c, d) for c, d in _slash_items() if c.startswith(low)]
+            if matches:
+                self.sel = max(0, min(self.sel, len(matches) - 1))
+                for idx, (cmd_s, desc) in enumerate(matches):
+                    pointer = bold_cyan("▸") if idx == self.sel else " "
+                    label = bold_cyan(f"{cmd_s:<14}") if idx == self.sel else f"{cmd_s:<14}"
+                    out.write(f"\r\n\033[2K  {pointer} {label} {dim(desc)}")
+                self.menu_lines = len(matches)
+                out.write(f"\033[{self.menu_lines}A")
+                col = (self.prompt_width + _text_display_width(text)) % cols
+                out.write(f"\r\033[{col}C" if col > 0 else "\r")
+
+        self.prev_cursor_row = cursor_row
+        out.flush()
+        return matches
+
+
 def read_inline_line(initial_text: str = "") -> Optional[str]:
     """Read input inside the dedicated CLI with a live `/` dropdown (no `@` needed)."""
-    prompt = f"{bold_cyan('›')} "
-    ghost = dim("ask anything, / for commands, Esc or /quit to exit")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
             return input("› ").strip()
@@ -991,100 +1158,84 @@ def read_inline_line(initial_text: str = "") -> Optional[str]:
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
     buf: List[str] = list(initial_text)
-    sel = 0
-    menu_lines = 0
-
-    def _clear_menu() -> None:
-        nonlocal menu_lines
-        if menu_lines > 0:
-            for _ in range(menu_lines):
-                sys.stdout.write("\r\n\033[2K")
-            sys.stdout.write(f"\033[{menu_lines}A\r")
-            menu_lines = 0
-
-    def _render() -> List[Tuple[str, str]]:
-        nonlocal menu_lines, sel
-        text = "".join(buf)
-        _clear_menu()
-        if not text:
-            sys.stdout.write(f"\r\033[2K{prompt}{ghost}\r\033[2C")
-            sys.stdout.flush()
-            return []
-        sys.stdout.write(f"\r\033[2K{prompt}{text}")
-        matches: List[Tuple[str, str]] = []
-        if text.startswith("/") and " " not in text:
-            low = text.lower()
-            matches = [(c, d) for c, d in _slash_items() if c.startswith(low)]
-            if matches:
-                sel = max(0, min(sel, len(matches) - 1))
-                for idx, (cmd_s, desc) in enumerate(matches):
-                    pointer = bold_cyan("▸") if idx == sel else " "
-                    label = bold_cyan(f"{cmd_s:<14}") if idx == sel else f"{cmd_s:<14}"
-                    sys.stdout.write(f"\r\n\033[2K  {pointer} {label} {dim(desc)}")
-                menu_lines = len(matches)
-                sys.stdout.write(f"\033[{menu_lines}A")
-                col = 2 + len(text)
-                sys.stdout.write(f"\r\033[{col}C")
-        sys.stdout.flush()
-        return matches
+    renderer = _InlinePromptRenderer()
 
     try:
         tty.setraw(fd)
-        matches = _render()
+        matches = renderer.render(sys.stdout, "".join(buf))
         while True:
             ch = sys.stdin.read(1)
             if ch in ("\x03", "\x04"):  # Ctrl+C / Ctrl+D
-                _clear_menu()
-                sys.stdout.write("\r\033[2K")
+                renderer.clear(sys.stdout)
                 sys.stdout.flush()
                 return None
             if ch in ("\r", "\n"):
-                _clear_menu()
                 text = "".join(buf).strip()
+                renderer.clear(sys.stdout)
                 if not text:
                     sys.stdout.write("\r\n")
                     sys.stdout.flush()
                     return ""
                 if matches and text.startswith("/") and " " not in text:
-                    chosen = matches[sel][0]
-                    sys.stdout.write(f"\r\033[2K{prompt}{chosen}\r\n")
+                    chosen = matches[renderer.sel][0]
+                    sys.stdout.write(f"{renderer.prompt}{chosen}\r\n")
                     sys.stdout.flush()
                     return chosen
-                sys.stdout.write("\r\n")
+                sys.stdout.write(f"{renderer.prompt}{text.replace(chr(10), chr(13) + chr(10))}\r\n")
                 sys.stdout.flush()
                 return text
             if ch == "\t":  # Tab completes highlighted slash command
                 if matches:
-                    buf = list(matches[sel][0] + " ")
-                    sel = 0
-                    matches = _render()
+                    buf = list(matches[renderer.sel][0] + " ")
+                    renderer.sel = 0
+                    matches = renderer.render(sys.stdout, "".join(buf))
                 continue
             if ch in ("\x7f", "\b"):  # Backspace
                 if buf:
                     buf.pop()
-                    sel = 0
-                    matches = _render()
+                    renderer.sel = 0
+                    matches = renderer.render(sys.stdout, "".join(buf))
                 continue
-            if ch == "\x1b":  # Escape or arrow keys
-                nxt = sys.stdin.read(1)
-                if nxt == "[":
-                    code = sys.stdin.read(1)
-                    if code == "A" and matches:
-                        sel = (sel - 1) % len(matches)
-                        matches = _render()
-                    elif code == "B" and matches:
-                        sel = (sel + 1) % len(matches)
-                        matches = _render()
-                else:
-                    _clear_menu()
-                    sys.stdout.write("\r\033[2K")
+            if ch == "\x15":  # Ctrl+U clears line
+                if buf:
+                    buf.clear()
+                    renderer.sel = 0
+                    matches = renderer.render(sys.stdout, "")
+                continue
+            if ch == "\x17":  # Ctrl+W deletes last word
+                if buf:
+                    while buf and buf[-1].isspace():
+                        buf.pop()
+                    while buf and not buf[-1].isspace():
+                        buf.pop()
+                    renderer.sel = 0
+                    matches = renderer.render(sys.stdout, "".join(buf))
+                continue
+            if ch == "\x1b":  # Escape or CSI sequence
+                ready, _, _ = select.select([fd], [], [], 0.03)
+                if not ready:
+                    renderer.clear(sys.stdout)
                     sys.stdout.flush()
                     return None
+                nxt = sys.stdin.read(1)
+                if nxt == "[":
+                    seq = ""
+                    while True:
+                        b = sys.stdin.read(1)
+                        seq += b
+                        if 0x40 <= ord(b) <= 0x7E or len(seq) > 8:
+                            break
+                    if seq == "A" and matches:
+                        renderer.sel = (renderer.sel - 1) % len(matches)
+                        matches = renderer.render(sys.stdout, "".join(buf))
+                    elif seq == "B" and matches:
+                        renderer.sel = (renderer.sel + 1) % len(matches)
+                        matches = renderer.render(sys.stdout, "".join(buf))
                 continue
             if ch >= " ":
                 buf.append(ch)
-                sel = 0
-                matches = _render()
+                renderer.sel = 0
+                matches = renderer.render(sys.stdout, "".join(buf))
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
