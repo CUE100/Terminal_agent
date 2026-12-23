@@ -2,7 +2,7 @@
 """at-agent: Local, safety-first `@` terminal assistant for macOS.
 
 Zero external dependencies (Python 3.9+ stdlib only).
-100% prompt and folder-listing parity with Terminal copilot 220 Agent v4.
+v2.0.0: Supports RL fine-tuned Qwen 3.5 4B & 9B models with live `/model` switching.
 """
 from __future__ import annotations
 
@@ -23,8 +23,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.0.0"
-DEFAULT_MODEL = "hf.co/Sulphate00/terminal-agent-qwen35-4b-gguf:Q4_K_M"
+VERSION = "2.0.0"
+MODEL_PRESETS = {
+    "4b": "at-agent-v2:4b",
+    "9b": "at-agent-v2:9b",
+}
+DEFAULT_MODEL = MODEL_PRESETS["4b"]
 DEFAULT_OLLAMA_HOST = "localhost"
 DEFAULT_OLLAMA_PORT = 11434
 MAX_INSPECTS = 2
@@ -51,7 +55,7 @@ SYSTEM_PROMPT = (
 
 INSPECT_ALLOWED_CMDS = {
     "ls", "find", "mdfind", "tree", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "fd",
-    "cat", "stat", "file", "du", "df", "pwd", "sort", "uniq", "cut", "awk",
+    "cat", "stat", "file", "du", "df", "pwd", "sort", "uniq", "cut", "awk", "jq",
     "tr", "basename", "dirname", "readlink", "echo", "printf", "which", "whoami", "uname", "date", "git",
 }
 
@@ -428,7 +432,13 @@ def _local_json_request(
 
 
 def model_name() -> str:
-    return os.environ.get("AT_OLLAMA_MODEL", DEFAULT_MODEL)
+    env = os.environ.get("AT_OLLAMA_MODEL", "").strip()
+    if env:
+        return MODEL_PRESETS.get(env.lower(), env)
+    cfg_model = str(load_config().get("model") or "").strip()
+    if cfg_model:
+        return MODEL_PRESETS.get(cfg_model.lower(), cfg_model)
+    return DEFAULT_MODEL
 
 
 def ollama_is_up() -> bool:
@@ -664,6 +674,7 @@ def print_command_palette() -> None:
     mem_count = len(load_memory())
     print(f"\n  {bold_cyan('┃')} {bold('Commands')} {dim('(use @/command or / inside CLI)')}")
     print(f"  {cyan('│')}  {bold_cyan('/help')}          Examples & safety rules")
+    print(f"  {cyan('│')}  {bold_cyan('/model')}         Swap active model (4b / 9b / custom)")
     print(f"  {cyan('│')}  {bold_cyan('/diagnostics')}   Check Ollama, server & model status")
     print(f"  {cyan('│')}  {bold_cyan('/thinking')}      Toggle Qwen 3.5 thinking mode ({think_state})")
     print(f"  {cyan('│')}  {bold_cyan('/memory')}        View or add local preferences ({mem_count} saved)")
@@ -685,6 +696,7 @@ def print_help() -> None:
     print(f"    {cyan('?')} Broad or vague requests ask a quick clarifying question.\n")
     print(f"  {bold('Slash & @ Commands')}")
     print(f"    {bold_cyan('@help')}          Show this guide")
+    print(f"    {bold_cyan('@model')}         Swap active model (@model 4b | 9b | <tag>)")
     print(f"    {bold_cyan('@diagnostics')}   Check Ollama, server & model status")
     print(f"    {bold_cyan('@thinking')}      Toggle thinking mode (on/off)")
     print(f"    {bold_cyan('@memory')}        Manage local notes (@memory add <note> | clear)")
@@ -712,6 +724,22 @@ def run_doctor() -> int:
     print(f"    {green('✓') if has else red('✕')} Model ready:   {'yes' if has else 'no'} ({target})")
     print(f"    {green('✓')} Thinking:      {think_state}  ·  Memory: {mem_count} item(s)\n")
     return 0 if (up and has) else 1
+
+
+def handle_model_cmd(rest: List[str]) -> int:
+    cfg = load_config()
+    current = model_name()
+    if not rest:
+        print(f"\n  {bold_cyan('┃')} {bold('Active Model')}: {bold_cyan(current)}")
+        print(f"  {cyan('│')}  Presets: {bold_cyan('4b')} ({MODEL_PRESETS['4b']}) · {bold_cyan('9b')} ({MODEL_PRESETS['9b']})")
+        print(f"  {cyan('│')}  {dim('Switch anytime with: /model 4b, /model 9b, or /model <ollama-tag>')}\n")
+        return 0
+    choice = rest[0].strip()
+    target = MODEL_PRESETS.get(choice.lower(), choice)
+    cfg["model"] = target
+    save_config(cfg)
+    print(f"\n  {green('✓')} Switched model to {bold_cyan(target)}\n")
+    return 0
 
 
 def handle_thinking_cmd(rest: List[str]) -> int:
@@ -1039,6 +1067,8 @@ def dispatch_builtin(args: List[str]) -> Optional[int]:
         return 0
     if normalized in ("doctor", "diagnostics", "diag", "status"):
         return run_doctor()
+    if normalized in ("model", "models"):
+        return handle_model_cmd(rest)
     if normalized in ("thinking", "think"):
         return handle_thinking_cmd(rest)
     if normalized in ("memory", "mem"):
@@ -1055,6 +1085,7 @@ def _slash_items() -> List[Tuple[str, str]]:
     mem_count = len(load_memory())
     return [
         ("/help", "Examples & safety rules"),
+        ("/model", f"Swap model ({model_name()})"),
         ("/diagnostics", "Check Ollama, server & model status"),
         ("/thinking", f"Toggle thinking mode ({think_state})"),
         ("/memory", f"Local preferences ({mem_count} saved)"),
