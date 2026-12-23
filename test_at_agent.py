@@ -219,5 +219,23 @@ class TestAtAgent(unittest.TestCase):
             self.assertEqual(rc, 0)
 
 
+    def test_model_presets_and_swapper(self):
+        self.assertTrue(at_agent.is_safe_read_only("jq '.port' config.json")[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp, "config.json")
+            with mock.patch.object(at_agent, "CONFIG_FILE", cfg_file), \
+                 mock.patch.object(at_agent, "STATE_DIR", Path(tmp)), \
+                 mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AT_OLLAMA_MODEL", None)
+                self.assertEqual(at_agent.model_name(), at_agent.MODEL_PRESETS["4b"])
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(at_agent.dispatch_builtin(["/model", "9b"]), 0)
+                self.assertEqual(at_agent.model_name(), at_agent.MODEL_PRESETS["9b"])
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(at_agent.dispatch_builtin(["/model", "custom:latest"]), 0)
+                self.assertEqual(at_agent.model_name(), "custom:latest")
+                with mock.patch.dict(os.environ, {"AT_OLLAMA_MODEL": "4b"}):
+                    self.assertEqual(at_agent.model_name(), at_agent.MODEL_PRESETS["4b"])
+
 if __name__ == "__main__":
     unittest.main()
