@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODEL_4B="at-agent-v2:4b"
+HF_4B_URL="https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf"
+MODEL_4B="${HF_4B_URL#https://}:Q4_K_M"
 MODEL_9B="at-agent-v2:9b"
 MODEL="${AT_OLLAMA_MODEL:-$MODEL_4B}"
 MODEL_TIER="4b"

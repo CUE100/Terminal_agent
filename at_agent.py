@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = "2.0.0"
+HF_4B_URL = "https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf"
 MODEL_PRESETS = {
-    "4b": "at-agent-v2:4b",
+    "4b": f"{HF_4B_URL.removeprefix('https://')}:Q4_K_M",
     "9b": "at-agent-v2:9b",
 }
 DEFAULT_MODEL = MODEL_PRESETS["4b"]
