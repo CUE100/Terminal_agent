@@ -3,7 +3,8 @@
 [![Tests](https://github.com/CUE100/Terminal_agent/actions/workflows/test.yml/badge.svg)](https://github.com/CUE100/Terminal_agent/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/CUE100/Terminal_agent)](https://github.com/CUE100/Terminal_agent/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Hugging Face](https://img.shields.io/badge/🤗%20Models-Qwen3.5%204B%20GGUF%20v2-blue)](https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf)
+[![Hugging Face 4B](https://img.shields.io/badge/🤗%204B-Qwen3.5%204B%20GGUF%20v2-blue)](https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf)
+[![Hugging Face 9B](https://img.shields.io/badge/🤗%209B-Qwen3.5%209B%20GGUF%20v2-purple)](https://huggingface.co/Sulphate00/terminal-agent-v2-9b-gguf)
 
 **A 100% local, safety-first macOS terminal assistant powered by RL fine-tuned Qwen 3.5 4B & 9B models.**
 
@@ -13,7 +14,7 @@ Type `@` in `zsh` to run natural-language file, Git, DevOps, build, and terminal
 
 * **Two local model tiers (`4B` & `9B`):**
   * **v2 4B (`Q4_K_M`, ~2.7 GB — [Hugging Face](https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf))** — fast everyday shell, search, and file automation for 8–16 GB Macs.
-  * **`at-agent-v2:9b`** (~5.5 GB `Q4_K_M`) — higher-reasoning Pro tier for multi-step `INSPECT → CMD` chains, `jq`/`awk`/`sqlite3` pipelines, Docker/CI/Makefile workflows, and code debugging (0.83 eval / 0.92 validation at Step 43).
+  * **v2 9B (`Q4_K_M`, 5.83 GB — [Hugging Face](https://huggingface.co/Sulphate00/terminal-agent-v2-9b-gguf))** — higher-reasoning Pro tier for multi-step `INSPECT → CMD` chains, `jq`/`awk`/`sqlite3` pipelines, Docker/CI/Makefile workflows, and code debugging (0.83 eval / 0.92 validation at Step 43).
 * **Instant `/model` switching:** Swap between `4b`, `9b`, or any custom Ollama tag directly inside `@` (`/model 4b`, `/model 9b`)—persisted to `~/.at-agent/config.json`.
 * **900-task v5 RL training spec:** Expanded from v1's 220 messy-Mac tasks to **900 tasks** covering DevOps (`Dockerfile`, `.env` secret stripping, Nginx/CI YAML, `jq`, `openssl`), build & packaging (`Makefile`, `package.json`, `unittest`, clean `tar`/`zip`), programming & debugging (`grep`, `sqlite3`, syntax checks), Git workflows, and deep search with strict `Library`/dotfile pruning.
 
