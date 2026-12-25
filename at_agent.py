@@ -542,7 +542,7 @@ def chat_completion(messages: List[Dict[str, str]]) -> str:
         "model": model_name(),
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.0, "num_predict": 1024 if thinking_on else 512},
+        "options": {"temperature": 0.0, "num_predict": 2048 if thinking_on else 512},
     }
     if not thinking_on:
         payload["think"] = False
@@ -553,6 +553,16 @@ def chat_completion(messages: List[Dict[str, str]]) -> str:
         for line in reversed(msg["thinking"].splitlines()):
             if re.match(r"^(INSPECT|CMD|ASK):\s*.+", line.strip()):
                 return line.strip()
+    if not content and thinking_on:
+        fallback = {
+            "model": model_name(),
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0.0, "num_predict": 512},
+        }
+        res2 = _local_json_request(host, port, "/api/chat", payload=fallback, timeout=120)
+        content = (res2.get("message", {}).get("content") or "").strip()
     return content
 
 
@@ -1193,12 +1203,27 @@ def read_inline_line(initial_text: str = "") -> Optional[str]:
     buf: List[str] = list(initial_text)
     renderer = _InlinePromptRenderer()
 
+    def _read_char() -> str:
+        raw = os.read(fd, 1)
+        if not raw:
+            return ""
+        first = raw[0]
+        if first < 0x80:
+            return raw.decode("ascii", errors="ignore")
+        need = 1 if (first & 0xE0) == 0xC0 else (2 if (first & 0xF0) == 0xE0 else 3)
+        while len(raw) < 1 + need:
+            chunk = os.read(fd, 1)
+            if not chunk:
+                break
+            raw += chunk
+        return raw.decode("utf-8", errors="ignore")
+
     try:
         tty.setraw(fd)
         matches = renderer.render(sys.stdout, "".join(buf))
         while True:
-            ch = sys.stdin.read(1)
-            if ch in ("\x03", "\x04"):  # Ctrl+C / Ctrl+D
+            ch = _read_char()
+            if not ch or ch in ("\x03", "\x04"):  # EOF / Ctrl+C / Ctrl+D
                 renderer.clear(sys.stdout)
                 sys.stdout.flush()
                 return None
@@ -1244,19 +1269,21 @@ def read_inline_line(initial_text: str = "") -> Optional[str]:
                     renderer.sel = 0
                     matches = renderer.render(sys.stdout, "".join(buf))
                 continue
-            if ch == "\x1b":  # Escape or CSI sequence
-                ready, _, _ = select.select([fd], [], [], 0.03)
+            if ch == "\x1b":  # Escape or CSI/SS3 arrow sequence
+                ready, _, _ = select.select([fd], [], [], 0.05)
                 if not ready:
                     renderer.clear(sys.stdout)
                     sys.stdout.flush()
                     return None
-                nxt = sys.stdin.read(1)
-                if nxt == "[":
+                nxt = _read_char()
+                if nxt in ("[", "O"):
                     seq = ""
                     while True:
-                        b = sys.stdin.read(1)
+                        b = _read_char()
+                        if not b:
+                            break
                         seq += b
-                        if 0x40 <= ord(b) <= 0x7E or len(seq) > 8:
+                        if 0x40 <= ord(b[0]) <= 0x7E or len(seq) > 8:
                             break
                     if seq == "A" and matches:
                         renderer.sel = (renderer.sel - 1) % len(matches)
