@@ -13,14 +13,10 @@ Type `@` in `zsh` for natural-language file, Git, DevOps, build, and shell tasks
 ## Install
 
 ```bash
-# Default — 4B (~2.7 GB, fast everyday use)
 curl -fsSL https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh | bash
-
-# Pro tier — 9B (5.83 GB, heavier multi-step reasoning)
-curl -fsSL https://raw.githubusercontent.com/CUE100/Terminal_agent/main/install.sh | bash -s -- --model 9b
 ```
 
-Run `source ~/.zshrc` (or open a new Terminal tab), then type `@` or `@ list all mp4 files`.
+During setup, choose **1) 4B** (~2.7 GB), **2) 9B** (5.83 GB), or **3) Both** directly in Terminal. Then run `source ~/.zshrc` (or open a new tab) and type `@` or `@ list all mp4 files`.
 
 ## Benchmarks
 
