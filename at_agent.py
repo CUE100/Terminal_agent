@@ -25,9 +25,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = "2.0.0"
 HF_4B_URL = "https://huggingface.co/Sulphate00/terminal-agent-v2-4b-gguf"
+HF_9B_URL = "https://huggingface.co/Sulphate00/terminal-agent-v2-9b-gguf"
 MODEL_PRESETS = {
     "4b": f"{HF_4B_URL.removeprefix('https://')}:Q4_K_M",
-    "9b": "at-agent-v2:9b",
+    "9b": f"{HF_9B_URL.removeprefix('https://')}:Q4_K_M",
 }
 DEFAULT_MODEL = MODEL_PRESETS["4b"]
 DEFAULT_OLLAMA_HOST = "localhost"
