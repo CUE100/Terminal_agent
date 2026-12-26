@@ -4,7 +4,7 @@ Contributions, bug reports, and safety improvements are welcome!
 
 ## Local Setup & Testing
 ```bash
-git clone [https://github.com/CUE100/Terminal_agent.git](https://github.com/CUE100/Terminal_agent.git)
+git clone https://github.com/CUE100/Terminal_agent.git
 cd Terminal_agent
 python3 -m unittest discover -p "test_*.py" -v
 bash -n install.sh
